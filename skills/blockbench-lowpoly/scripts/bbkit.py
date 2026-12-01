@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
 """
-bbkit.py — fine detail and direct manipulation helpers for blockbench-lowpoly.
+bbkit.py — kit de DETALHE FINO e MANIPULAÇÃO DIRETA para o blockbench-lowpoly.
 
-Box-only blockouts read as boxes. Closing the gap to a quality reference comes
-from (a) shapes with cut corners or bevels, (b) small details — rivets, grooves,
-teeth, buckles — and (c) placing those details on the face of another piece
-without guessing coordinates.
+Por que existe: modelar só com `Model.cube` grande dá "caixote". A distância até
+uma referência de qualidade vem de (a) formas com canto cortado/bevel, (b)
+detalhes pequenos (rebites, frisos, dentes, fivelas) e (c) conseguir colocar
+esses detalhes **sobre a face de outra peça** sem adivinhar coordenadas.
 
-Primitives:
+Primitivas:
 
-    Shapes (become "free" Mesh, 1 element, planar UV):
+    Formas (viram Mesh "free", 1 elemento, uv planar):
         bevel_box  taper_box  wedge  pyramid  cylinder  sphere
 
-    Detail relative to a FACE:
+    Detalhe relativo a uma FACE (o coração do "manipulação direta"):
         face_rect  on_face  grid_of  edge_trim
         FACE_BASIS: north/east/south/west/up/down
 
-    Symmetry and copies:
+    Simetria e cópias:
         duplicate  mirror_group
 
-    Post-editing (edit a loaded model without rewriting the build):
+    Pós-edição (edite o modelo carregado sem reescrever o build):
         translate  resize  set_extent  set_origin  rotate  remove  find  bounds
 
-UV rule: detail < 0.5u on a 1px face is illegible. Build detail islands with
-`Model(density=3)` (or higher) — the rest of the model can stay at 2.
+Regra de UV: detalhe < 0.5u numa face de 1px fica ilegível. Construa as ilhas de
+detalhe com `Model(density=3)` (ou mais) — o resto do modelo pode ficar em 2.
 """
 
 import copy
@@ -31,7 +31,7 @@ import math
 
 DIRECTIONS = ("north", "east", "south", "west", "up", "down")
 
-# face -> (normal, right(u+), up(v+))  — unit vectors in world space
+# face -> (normal, right(u+), up(v+))  — vetores unitários em espaço de mundo
 FACE_BASIS = {
     "north": ((0.0, 0.0, -1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
     "east":  ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)),
@@ -42,14 +42,14 @@ FACE_BASIS = {
 }
 
 
-# ---------------------------------------------------------------- utilities
+# ---------------------------------------------------------------- utilidades
 
 def find(model, name):
-    """Element (Cube/Mesh) by name; raises KeyError if it doesn't exist."""
+    """Elemento (Cube/Mesh) pelo nome; levanta KeyError se não existir."""
     for el in model.elements:
         if el.name == name:
             return el
-    raise KeyError(f"element {name!r} does not exist in the model")
+    raise KeyError(f"elemento {name!r} não existe no modelo")
 
 
 def _bounds(el):
@@ -61,12 +61,12 @@ def _bounds(el):
 
 
 def bounds(model, name):
-    """(frm, to) of the element — including meshes."""
+    """(frm, to) do elemento — inclusive de meshes."""
     return _bounds(find(model, name))
 
 
 def snap(v, step=0.25, mode="nearest"):
-    """Snaps a value (or triple) to a grid. mode: nearest|min|max."""
+    """Snapa um valor (ou tripla) numa grade. mode: nearest|min|max."""
     if step <= 0:
         return v
     fn = {"nearest": lambda x: round(x / step) * step,
@@ -81,10 +81,10 @@ def _round_pt(p, nd=6):
     return tuple(round(x, nd) for x in p)
 
 
-# --------------------------------------------------- detail relative to face
+# --------------------------------------------------- detalhe relativo a face
 
 def _face_point(frm, to, face, u, v):
-    """Maps (u,v) in fraction 0..1 of the face to a world point."""
+    """Mapeia (u,v) em fração 0..1 da face para um ponto em mundo."""
     n, r, up = FACE_BASIS[face]
     p = []
     for a in range(3):
@@ -100,14 +100,14 @@ def _face_point(frm, to, face, u, v):
 
 def face_rect(model, name, face, cu=0.5, cv=0.5, du=1.0, dv=1.0,
               depth=0.1, sink=0.02, grid=0.0):
-    """Rectangle (frm, to) of a block resting on face `face` of element `name`.
+    """Retângulo (frm, to) de um bloco apoiado na face `face` do elemento `name`.
 
-    cu/cv: center as a fraction of the face (0..1). du/dv: size as a fraction.
-    depth: how far it PROTRUDES out of the face. sink: penetration (avoids z-fight).
-    grid: 0 = free; e.g. 0.25 = coordinates snapped to the grid.
+    cu/cv: centro em fração da face (0..1). du/dv: tamanho em fração.
+    depth: quanto AVANÇA para fora da face. sink: quanto penetra (evita z-fight).
+    grid: 0 = livre; ex. 0.25 = Coordinates snappadas na grade.
     """
     if face not in FACE_BASIS:
-        raise ValueError(f"invalid face {face!r}; use {DIRECTIONS}")
+        raise ValueError(f"face inválida {face!r}; use {DIRECTIONS}")
     frm, to = _bounds(find(model, name))
     du = min(max(float(du), 1e-6), 1.0)
     dv = min(max(float(dv), 1e-6), 1.0)
@@ -138,7 +138,7 @@ def face_rect(model, name, face, cu=0.5, cv=0.5, du=1.0, dv=1.0,
             lo[i] = math.floor(lo[i] / grid) * grid
             hi[i] = math.ceil(hi[i] / grid) * grid
         else:
-            # never smaller than 1 texel: sub-texel detail breaks UV density
+            # nunca menor que 1 texel: detalhe sub-texel quebra a densidade de UV
             min_side = 1.0 / max(float(getattr(model, "density", 2) or 2), 0.01)
             if hi[i] - lo[i] < min_side:
                 ctr = (lo[i] + hi[i]) / 2
@@ -150,13 +150,16 @@ def face_rect(model, name, face, cu=0.5, cv=0.5, du=1.0, dv=1.0,
 
 
 def _default_faces(face):
-    """Fine detail only needs the support face + top (the rest is UV junk)."""
+    """Detalhe fino só precisa da face que encosta + o topo (o resto é lixo de UV)."""
     return [face] if face == "up" else [face, "up"]
 
 
 def on_face(model, name, parent, face, cu=0.5, cv=0.5, du=1.0, dv=1.0,
             depth=0.1, sink=0.02, grid=0.0, faces=None, **cube_kw):
-    """Creates a cube resting on another element's face (the "small detail")."""
+    """Cria um cubo apoiado na face de outro elemento (o 'detalhe pequeno').
+
+    faces=None → só a face de apoio + topo (economiza UV/tris; passe faces=[...] p/ tudo).
+    """
     frm, to = face_rect(model, parent, face, cu, cv, du, dv, depth, sink, grid)
     return model.cube(name, frm, to,
                       faces=faces if faces is not None else _default_faces(face),
@@ -165,7 +168,7 @@ def on_face(model, name, parent, face, cu=0.5, cv=0.5, du=1.0, dv=1.0,
 
 def grid_of(model, prefix, parent, face, nu=3, nv=2, du=0.6, dv=0.6,
             depth=0.1, sink=0.02, grid=0.0, span_u=0.8, span_v=0.8, **cube_kw):
-    """nu x nv blocks distributed over the face (rivets, teeth, bricks...)."""
+    """nu x nv blocos distribuídos na face (rebites, dentes, tijolos...)."""
     out = []
     k = 0
     for j in range(nv):
@@ -180,7 +183,7 @@ def grid_of(model, prefix, parent, face, nu=3, nv=2, du=0.6, dv=0.6,
 
 def edge_trim(model, prefix, parent, face, thickness=0.1, depth=0.06,
               sink=0.02, grid=0.0, sides=("top", "bottom", "left", "right"), **cube_kw):
-    """Trims glued to the edges of the face (rim, belt, molding)."""
+    """Frisos colados nas bordas da face (aro, cinto, moldura)."""
     out = []
     t = max(float(thickness), 0.0)
     rects = {
@@ -196,10 +199,10 @@ def edge_trim(model, prefix, parent, face, thickness=0.1, depth=0.06,
     return out
 
 
-# ------------------------------------------------------------------- copies
+# ------------------------------------------------------------------- cópias
 
 def duplicate(model, name, new_name, offset=(0.0, 0.0, 0.0), group=None):
-    """Clones a Cube/Mesh (with UVs) shifted by `offset`."""
+    """Clona um Cube/Mesh (com UVs) deslocado por `offset`."""
     el = find(model, name)
     off = [float(o) for o in offset]
     if hasattr(el, "frm"):
@@ -207,8 +210,8 @@ def duplicate(model, name, new_name, offset=(0.0, 0.0, 0.0), group=None):
         to = [el.to[i] + off[i] for i in range(3)]
         origin = [el.origin[i] + off[i] for i in range(3)]
         new = type(el)(new_name, frm, to, origin, list(el.rotation),
-                       float(el.inflate), bool(getattr(el, "mirror_uv", False)),
-                       getattr(el, "color", None))
+                      float(el.inflate), bool(getattr(el, "mirror_uv", False)),
+                      getattr(el, "color", None))
         new.faces = {d: fs.clone() for d, fs in el.faces.items()}
     else:
         origin = [el.origin[i] + off[i] for i in range(3)]
@@ -220,8 +223,8 @@ def duplicate(model, name, new_name, offset=(0.0, 0.0, 0.0), group=None):
     return new
 
 
-def mirror_group(model, names, axis=0, center=0.0, suffix="_mir", group=None):
-    """Clones `names` mirrored around `axis`/`center` (cheap symmetry)."""
+def mirror_group(model, names, axis=0, center=0.0, suffix="_esp", group=None):
+    """Clona `names` espelhados em relação a `axis`/`center` (simetria barata)."""
     out = []
     for n in names:
         dup = duplicate(model, n, f"{n}{suffix}", group=group)
@@ -230,10 +233,10 @@ def mirror_group(model, names, axis=0, center=0.0, suffix="_mir", group=None):
     return out
 
 
-# ---------------------------------------------------------------- post-editing
+# ---------------------------------------------------------------- pós-edição
 
 def translate(model, name, d=(0.0, 0.0, 0.0)):
-    """Moves the element (and re-anchors the origin along with it)."""
+    """Move o elemento (e reancora o origin junto)."""
     el = find(model, name)
     d = [float(x) for x in d]
     if hasattr(el, "frm"):
@@ -246,7 +249,7 @@ def translate(model, name, d=(0.0, 0.0, 0.0)):
 
 
 def resize(model, name, axis, size, anchor="min"):
-    """Sets the size on the axis (anchor: min|max|center) keeping the other end."""
+    """Define o tamanho no eixo (anchor: min|max|center) mantendo a outra ponta."""
     el = find(model, name)
     frm, to = _bounds(el)
     size = abs(float(size))
@@ -261,7 +264,7 @@ def resize(model, name, axis, size, anchor="min"):
 
 
 def set_extent(model, name, axis, value, end="to"):
-    """Snaps the edge (to|frm) of the axis to the given coordinate."""
+    """Snapa a borda (to|frm) do eixo na coordenada dada."""
     el = find(model, name)
     frm, to = _bounds(el)
     v = float(value)
@@ -278,10 +281,10 @@ def set_extent(model, name, axis, value, end="to"):
 
 def _set_box(model, el, frm, to):
     if frm[0] > to[0] or frm[1] > to[1] or frm[2] > to[2]:
-        raise ValueError(f"{el.name}: from < to required (received {frm} -> {to})")
+        raise ValueError(f"{el.name}: from < to obrigatório (recebido {frm} -> {to})")
     if hasattr(el, "frm"):
         el.frm, el.to = _round_pt(frm), _round_pt(to)
-    else:  # mesh: remap the bbox by affine (vertices are relative to the origin)
+    else:  # mesh: remapeia o bbox por affine (vértices são relativos ao origin)
         old_f, old_t = _bounds(el)
         scale, shift = [], []
         for i in range(3):
@@ -295,21 +298,21 @@ def _set_box(model, el, frm, to):
 
 
 def set_origin(model, name, p):
-    """Moves only the pivot (rotation now spins around p)."""
+    """Move só o pivô (rotação passa a girar em torno de p)."""
     el = find(model, name)
     el.origin = _round_pt([float(x) for x in p])
     return el
 
 
 def rotate(model, name, d=(0.0, 0.0, 0.0)):
-    """Adds degrees on X/Y/Z (same ZYX order as Blockbench)."""
+    """Soma graus em X/Y/Z (mesma ordem ZYX do Blockbench)."""
     el = find(model, name)
     el.rotation = [round(el.rotation[i] + float(d[i]), 6) for i in range(3)]
     return el
 
 
 def remove(model, name):
-    """Removes an element (cube or mesh) from the model."""
+    """Remove elemento (cube ou mesh) do modelo."""
     el = find(model, name)
     model.elements = [e for e in model.elements if e is not el]
     for g in model.groups:
@@ -318,12 +321,12 @@ def remove(model, name):
     return el
 
 
-# -------------------------------------------------------------------- shapes
-# Mesh helpers: normals via Newell (order-independent), angular vertex sorting
-# (convex polygon) and outward orientation relative to the volume center.
+# -------------------------------------------------------------------- formas
+# Helpers de malha: normais por Newell (independe da ordem), ordenação angular
+# dos vértices (polígono convexo) e orientação para fora pelo centro do volume.
 
 def _plane_normal(pts):
-    """Plane normal from ANY non-collinear triple (convex planar polygon)."""
+    """Normal do plano por QUALQUER tripla não-colinear (polígono convexo e planar)."""
     n = len(pts)
     for i in range(n):
         for j in range(i + 1, n):
@@ -352,23 +355,36 @@ def _cross(a, b):
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
-def _poly(idxs, verts, center):
-    """Sorts the indices into a convex polygon and ensures an outward normal.
+def _poly(idxs, verts, center, convex=True):
+    """Ordena os índices em polígono e garante normal para fora.
 
-    Must NOT depend on input order: find the plane from a triple, sort by angle
-    around the center, and only then orient outward.
+    NÃO pode depender da ordem de entrada: achamos o plano por uma tripla, ordenamos
+    por ângulo em torno do centro e só então orientamos para fora.
+
+    convex=False preserva a ORDEM dada (só corrige o sentido): é o caminho para
+    face CÔNCAVA (engrenagem, crescente, L, recorte). A ordenação angular só vale
+    para polígono convexo — num côncavo ela atravessa o vão e gera triângulo cruzado.
     """
     pts = [verts[i] for i in idxs]
     c = [sum(p[i] for p in pts) / len(pts) for i in range(3)]
     n = _plane_normal(pts)
     if n is None:
-        return idxs  # truly degenerate: let bbcheck report it
+        return idxs  # degenerada de verdade: deixa o bbcheck reportar
+    if not convex:
+        idxs = list(idxs)
+        if sum(n[i] * (c[i] - center[i]) for i in range(3)) < 0:
+            idxs.reverse()
+        return idxs
     t, b = _basis(n)
     order = sorted(range(len(pts)),
                    key=lambda k: math.atan2(sum((pts[k][i] - c[i]) * b[i] for i in range(3)),
                                             sum((pts[k][i] - c[i]) * t[i] for i in range(3))))
     idxs = [idxs[k] for k in order]
-    if sum(n[i] * (c[i] - center[i]) for i in range(3)) < 0:
+    # Recalcula a normal DEPOIS de ordenar: a ordem angular pode inverter o sentido
+    # em relação à tripla de entrada. Testar com a normal antiga deixava uma tampa
+    # com winding para dentro (o topo passava, a base não).
+    n2 = _plane_normal([verts[i] for i in idxs]) or n
+    if sum(n2[i] * (c[i] - center[i]) for i in range(3)) < 0:
         idxs.reverse()
     return idxs
 
@@ -378,9 +394,9 @@ def _box_center(frm, to):
 
 
 def bevel_box(model, name, frm, to, bevel=0.2, group=None, uv="planar", **kw):
-    """Box with all 12 edges chamfered at 45° (6 octagons + 12 quads + 8 tris).
+    """Caixa com todas as 12 arestas chanfradas a 45° (6 octógonos + 12 quads + 8 tris).
 
-    Highest-return trick: removes the "box" look without leaving low poly.
+    É o truque de maior retorno: tira o visual "caixote" sem sair de low poly.
     """
     frm = [float(x) for x in frm]
     to = [float(x) for x in to]
@@ -388,7 +404,7 @@ def bevel_box(model, name, frm, to, bevel=0.2, group=None, uv="planar", **kw):
     span = [to[i] - frm[i] for i in range(3)]
     b = min([b] + [s / 2.5 for s in span])
     if b <= 0:
-        raise ValueError("bevel must be > 0 and <= 1/2.5 of the smallest edge")
+        raise ValueError("bevel precisa ser > 0 e <= 1/2.5 da menor aresta")
     verts, tags = [], []
     for ci in range(8):
         c = [(ci >> k) & 1 for k in range(3)]
@@ -425,7 +441,7 @@ def bevel_box(model, name, frm, to, bevel=0.2, group=None, uv="planar", **kw):
 
 def taper_box(model, name, frm, to, shrink=(0.5, 0.5), offset=(0.0, 0.0), group=None,
               uv="planar", **kw):
-    """Tapered box: smaller top (shrink as a fraction per X/Z axis) and offset."""
+    """Caixa cônica: topo menor (shrink em fração por eixo X/Z) e deslocado."""
     frm = [float(x) for x in frm]
     to = [float(x) for x in to]
     sx = to[0] - frm[0]
@@ -448,10 +464,10 @@ def taper_box(model, name, frm, to, shrink=(0.5, 0.5), offset=(0.0, 0.0), group=
 
 
 def wedge(model, name, frm, to, axis=0, group=None, uv="planar", **kw):
-    """Ramp: triangular prism. The top drops to the base at the `max` end of the axis.
+    """Rampa: prisma triangular. O topo cai até a base na ponta `max` do eixo.
 
-    axis: 0 = drops along X, 2 = drops along Z (height is always Y).
-    Use for roofs, hull noses, chute ramps, tapering feet.
+    axis: 0 = desce em X, 2 = desce em Z (a altura é sempre Y).
+    Use para telhados, bicos de casco, rampas de calha, pés que afinam.
     """
     frm = [float(x) for x in frm]
     to = [float(x) for x in to]
@@ -464,7 +480,7 @@ def wedge(model, name, frm, to, axis=0, group=None, uv="planar", **kw):
                  _round_pt([to[0], to[1], frm[2]]), _round_pt([to[0], frm[1], frm[2]]),
                  _round_pt([frm[0], frm[1], to[2]]), _round_pt([to[0], frm[1], to[2]])]
     else:
-        raise ValueError("wedge: axis must be 0 (drops along X) or 2 (drops along Z)")
+        raise ValueError("wedge: axis deve ser 0 (desce em X) ou 2 (desce em Z)")
     tris = [[0, 1, 4], [2, 3, 5]]
     faces = [[0, 1, 2, 3], [0, 3, 5, 4], [1, 2, 5, 4]] + tris
     center = [0.0, (frm[1] + to[1]) / 2, 0.0]
@@ -473,7 +489,7 @@ def wedge(model, name, frm, to, axis=0, group=None, uv="planar", **kw):
 
 
 def pyramid(model, name, frm, to, apex=None, group=None, uv="planar", **kw):
-    """Rectangular-base pyramid with apex (default: center of the top face)."""
+    """Piramide base retangular com ápice (default: centro da face superior)."""
     frm = [float(x) for x in frm]
     to = [float(x) for x in to]
     apex = apex or [(frm[0] + to[0]) / 2, to[1], (frm[2] + to[2]) / 2]
@@ -487,7 +503,7 @@ def pyramid(model, name, frm, to, apex=None, group=None, uv="planar", **kw):
 
 def cylinder(model, name, center, radius, height, sides=8, axis=1, group=None,
              uv="planar", **kw):
-    """Low-poly cylinder (n sides), n-gon caps. axis: 0=X, 1=Y, 2=Z."""
+    """Cilindro low poly (n lados), tampas em n-gon. axis: 0=X, 1=Y, 2=Z."""
     n = max(3, int(sides))
     cx, cy, cz = [float(c) for c in center]
     r, h = float(radius), float(height)
@@ -503,8 +519,11 @@ def cylinder(model, name, center, radius, height, sides=8, axis=1, group=None,
         p[others[0]] = off[others[0]]
         p[others[1]] = off[others[1]]
         ring.append(p)
-    verts = [_round_pt([cx + ring[k][a] for a in range(3)]) for k in range(n)]
-    verts += [_round_pt([cx + ring[k][a] + (h if a == axis else 0) for a in range(3)])
+    # ATENÇÃO: usar c[a] (e não cx) — adicionar cx nos três eixos jogava o cilindro
+    # para y = cx e desalinhava do `center` pedido.
+    c = (cx, cy, cz)
+    verts = [_round_pt([c[a] + ring[k][a] for a in range(3)]) for k in range(n)]
+    verts += [_round_pt([c[a] + ring[k][a] + (h if a == axis else 0) for a in range(3)])
               for k in range(n)]
     faces = [[k, (k + 1) % n, n + (k + 1) % n, n + k] for k in range(n)]
     faces.append(list(range(n)))
@@ -515,7 +534,7 @@ def cylinder(model, name, center, radius, height, sides=8, axis=1, group=None,
 
 
 def sphere(model, name, center, radius, rings=4, sides=8, group=None, uv="planar", **kw):
-    """Low-poly sphere (lat×long). Good for eyes, domes, rounded heads."""
+    """Esfera low poly (lat×long). Boa para olhos, domos, cabeça arredondada."""
     rows = max(2, int(rings))
     cols = max(3, int(sides))
     cx, cy, cz = [float(c) for c in center]
@@ -547,6 +566,21 @@ def sphere(model, name, center, radius, rings=4, sides=8, group=None, uv="planar
                       group=group, uv=uv, **kw)
 
 
+# ------------------------------------------- formas por perfil (de bbform.py)
+# Re-export preguiçoso: `from bbkit import loft` funciona sem importar bbform
+# explicitamente. O import é tardio para o bbkit continuar leve.
+
+_FORM_EXPORTS = {"loft", "sweep", "revolve", "extrude_poly", "rock",
+                 "subdiv", "deform", "triangulate"}
+
+
+def __getattr__(name):
+    if name in _FORM_EXPORTS:
+        import bbform
+        return getattr(bbform, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 # ---------------------------------------------------------------- smoke test
 
 def _smoke_test():
@@ -556,29 +590,39 @@ def _smoke_test():
     import bbcheck
     import bbmodel
 
-    # dense detail: needs a larger texture and density 3, otherwise UVs overflow
+    # detalhe denso: textura maior + density 3 (senão a UV estoura)
     m = bbmodel.Model("kit_smoke", tex_w=256, tex_h=256, density=3)
-    g = m.group("body", origin=(8, 0, 8))
-    m.cube("box", (4, 0, 4), (12, 6, 12), group=g)
-    bevel_box(m, "lid", (3.5, 6, 3.5), (12.5, 8, 12.5), bevel=0.5, group=g)
-    taper_box(m, "tower", (6, 8, 6), (10, 14, 10), shrink=(0.6, 0.6), group=g)
-    pyramid(m, "tip", (6, 14, 6), (10, 18, 10), group=g)
-    grid_of(m, "rivet", "box", "north", nu=3, nv=2, du=0.25, dv=0.25, group=g)
-    edge_trim(m, "rim", "box", "up", thickness=0.12, group=g, sides=("top", "bottom"))
-    cylinder(m, "barrel", (8, 8, 13), 1.2, 4, sides=6, axis=2, group=g)
-    sphere(m, "eye", (6, 12, 5), 1.0, rings=4, sides=6, group=g)
-    wedge(m, "ramp", (12, 0, 4), (18, 4, 10), axis=0, group=g)
-    wedge(m, "roof", (12, 0, 12), (18, 4, 18), axis=2, group=g)
-    duplicate(m, "rivet_0", "rivet_0_side", offset=(8, 0, 0), group=g)
-    mirror_group(m, ["rivet_0", "rivet_1"], axis=0, center=8, group=g)
-    translate(m, "ramp", (0, 0, -1))
-    rotate(m, "barrel", (0, 0, 15))
-    set_origin(m, "barrel", (8, 10, 13))
-    resize(m, "lid", 1, 3.0, anchor="min")
+    g = m.group("corpo", origin=(8, 0, 8))
+    m.cube("caixa", (4, 0, 4), (12, 6, 12), group=g)
+    bevel_box(m, "tampa", (3.5, 6, 3.5), (12.5, 8, 12.5), bevel=0.5, group=g)
+    taper_box(m, "torre", (6, 8, 6), (10, 14, 10), shrink=(0.6, 0.6), group=g)
+    pyramid(m, "ponta", (6, 14, 6), (10, 18, 10), group=g)
+    grid_of(m, "rebite", "caixa", "north", nu=3, nv=2, du=0.25, dv=0.25, group=g)
+    edge_trim(m, "aro", "caixa", "up", thickness=0.12, group=g, sides=("top", "bottom"))
+    cylinder(m, "cano", (8, 8, 13), 1.2, 4, sides=6, axis=2, group=g)
+    sphere(m, "olho", (6, 12, 5), 1.0, rings=4, sides=6, group=g)
+    wedge(m, "rampa", (12, 0, 4), (18, 4, 10), axis=0, group=g)
+    wedge(m, "telhado", (12, 0, 12), (18, 4, 18), axis=2, group=g)
+    duplicate(m, "rebite_0", "rebite_0_lado", offset=(8, 0, 0), group=g)
+    mirror_group(m, ["rebite_0", "rebite_1"], axis=0, center=8, group=g)
+    translate(m, "rampa", (0, 0, -1))
+    rotate(m, "cano", (0, 0, 15))
+    set_origin(m, "cano", (8, 10, 13))
+    resize(m, "tampa", 1, 3.0, anchor="min")
+
+    # formas por perfil (bbform, re-exportado daqui: `from bbkit import loft`)
+    import bbform as _bf
+    _bf.loft(m, "cauda", [((14, 4, 4), 1.6, 1.6), ((15, 7, 6), 1.0, 1.2, 20),
+                          ((16, 9, 8), 0.4, 0.5, 40)], sides=6, group=g)
+    _bf.revolve(m, "sino", [(0, 0), (2, 0), (2.2, 1.5), (1.2, 4), (0, 5)],
+                sides=8, center=(4, 0, 16), group=g)
+    _bf.extrude_poly(m, "engrenagem", [(20, 0), (23, 1), (24, 0), (26, 1.5), (26, 5), (20, 5)],
+                     depth=1, group=g)
+    _bf.rock(m, "pedra", (22, 1.2, 12), size=1.2, detail=1, seed=5, group=g)
 
     st = m.stats()
     assert st["elements"] >= 12, st
-    # shapes are coherent meshes: no degenerate face, outward normals
+    # shapes são meshes coerentes: sem face degenerada, normais externas
     for el in m.elements:
         if hasattr(el, "frm"):
             assert all(el.frm[i] < el.to[i] for i in range(3)), el.name

@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 """
-bbmodel.py — library to build Blockbench models (.bbmodel 5.0) in pure Python.
+bbmodel.py — biblioteca para montar modelos Blockbench (.bbmodel 5.0) em Python puro.
 
-Conventions (all verified against the Blockbench source code):
-- Y-up coordinates; 16 units = 1 Minecraft block. Author with feet at y=0.
-- UV in PIXELS, origin at top-left corner, v grows DOWNWARD.
-- face.uv = [u1, v1, u2, v2]; the k-th vertex of the face (FACE_VERTICES order)
-  receives the k-th corner of the UV region in the order [TL, TR, BR, BL].
-- face.texture is the INTEGER index of the texture (null = disabled face).
-- rotation in degrees, euler order 'ZYX' (R = Rz @ Ry @ Rx), extrinsic.
-- Output in meta.format_version "5.0": flattened groups + outliner of references
-  (group node = {uuid, isOpen, children}; element = uuid string).
-- Inflate expands the cube: from = from - inflate, to = to + inflate.
+Convenções (todas verificadas no código-fonte do Blockbench):
+- Coordenadas Y-up; 16 unidades = 1 bloco Minecraft. Autore com os pés em y=0.
+- UV em PIXELS, origem no canto superior-esquerdo, v cresce para BAIXO.
+- face.uv = [u1, v1, u2, v2]; o k-ésimo vértice da face (ordem FACE_VERTICES)
+  recebe o k-ésimo canto da região UV na ordem [TL, TR, BR, BL].
+- face.texture é o ÍNDICE inteiro da textura (null = face desabilitada).
+- rotation em graus, euler ordem 'ZYX' (R = Rz @ Ry @ Rx), extrínseco.
+- Saída em meta.format_version "5.0": groups achatados + outliner de referências
+  (nó de grupo = {uuid, isOpen, children}; elemento = string de uuid).
+- Inflate expande o cubo: de = from - inflate, para = to + inflate.
 
-Typical usage:
+Uso típico:
     from bbmodel import Model
-    m = Model("mushroom", tex_w=64, tex_h=64, density=2)
-    g = m.group("body")
+    m = Model("cogumelo", tex_w=64, tex_h=64, density=2)
+    g = m.group("corpo")
     cap = m.cube("cap", [4, 8, 4], [12, 12, 12], group=g, origin=[8, 8, 8])
-    m.cube("cap_r", [4, 8, 4], [12, 12, 12], group=g).mirror(0, 8)
+    m.cube("cap_dir", [4, 8, 4], [12, 12, 12], group=g).mirror(0, 8)
     m.attach_texture_bytes(png_bytes)
-    m.save("mushroom.bbmodel")
+    m.save("cogumelo.bbmodel")
     print(m.uv_regions)   # {"cap": {"north": [u1,v1,u2,v2], ...}, ...}
 """
 
@@ -34,7 +34,7 @@ import uuid as _uuid
 FORMAT_VERSION = "5.0"
 DIRECTIONS = ("north", "east", "south", "west", "up", "down")
 
-# Per-face vertex order — CubeFace.getVertexIndices() from Blockbench.
+# Ordem dos vértices por face — CubeFace.getVertexIndices() do Blockbench.
 FACE_VERTICES = {
     "north": (1, 4, 6, 3),
     "east": (0, 1, 3, 2),
@@ -49,36 +49,37 @@ def guid():
     return str(_uuid.uuid4())
 
 
-# Fixed namespace for deterministic uuids: the same names map to the same uuids
-# on any machine and on every rebuild. This makes the build byte-identical and
-# keeps animation keys — which reference the bone uuid — valid across rebuilds.
+# Namespace fixo para uuid determinístico: mesmos nomes → mesmos uuids, em qualquer
+# máquina e a cada rebuild. Isso torna o build byte-idêntico (regra de ouro 9) e,
+# principalmente, mantém válidos as chaves de animação (que referenciam o uuid do
+# osso) quando o script roda de novo.
 DET_NAMESPACE = _uuid.UUID("1b0c8f2e-3a5d-4c7b-9e11-6d2f8a4b7c30")
 
 
 def det_uuid(kind, name):
-    """Stable uuid derived from node type+name (uuid5)."""
+    """UUID estável derivado do tipo+nome do nó (uuid5)."""
     return str(_uuid.uuid5(DET_NAMESPACE, f"{kind}:{name}"))
 
 
 def _num(x):
-    """Clean number: int when integral, otherwise rounded to 4 decimals."""
+    """Limpa número: int quando integral, senão arredonda para 4 casas."""
     x = float(x)
     if x == int(x):
         return int(x)
     return round(x, 4)
 
 
-def _v3(v, label="vector"):
+def _v3(v, label="vetor"):
     if not isinstance(v, (list, tuple)) or len(v) != 3:
-        raise ValueError(f"{label}: expected [x, y, z], got {v!r}")
+        raise ValueError(f"{label}: esperado [x, y, z], veio {v!r}")
     return [_num(v[0]), _num(v[1]), _num(v[2])]
 
 
 def face_uv_corners(uv, rotation=0):
-    """UV corners in vertex order [TL, TR, BR, BL], applying face rotation.
+    """Cantos UV na ordem dos vértices [TL, TR, BR, BL], aplicando face rotation.
 
-    Same logic as the Blockbench OBJ exporter: each 90° rotates the list
-    moving the last corner to the front.
+    Mesma lógica do exportador OBJ do Blockbench: cada 90° gira a lista
+    movendo o último canto para a frente.
     """
     u1, v1, u2, v2 = float(uv[0]), float(uv[1]), float(uv[2]), float(uv[3])
     corners = [(u1, v1), (u2, v1), (u2, v2), (u1, v2)]
@@ -88,7 +89,7 @@ def face_uv_corners(uv, rotation=0):
 
 
 def cube_vertex_table(frm, to):
-    """8 local vertices in Blockbench's canonical order (getGlobalVertexPositions)."""
+    """8 vértices locais na ordem canônica do Blockbench (getGlobalVertexPositions)."""
     return [
         (to[0], to[1], to[2]),
         (to[0], to[1], frm[2]),
@@ -102,7 +103,7 @@ def cube_vertex_table(frm, to):
 
 
 def euler_matrix_zyx(rx_deg, ry_deg, rz_deg):
-    """3x3 matrix R = Rz @ Ry @ Rx (Blockbench euler order 'ZYX')."""
+    """Matriz 3x3 R = Rz @ Ry @ Rx (ordem euler 'ZYX' do Blockbench)."""
     rx, ry, rz = map(math.radians, (rx_deg, ry_deg, rz_deg))
     cx, sx = math.cos(rx), math.sin(rx)
     cy, sy = math.cos(ry), math.sin(ry)
@@ -129,7 +130,7 @@ def _m3_apply(m, v):
 
 
 def _rotate_around(rotation_deg, origin, v):
-    """v rotated around origin by the 'ZYX' euler rotation_deg."""
+    """v rotacionado em torno de origin pela euler 'ZYX' de rotation_deg."""
     rx, ry, rz = rotation_deg
     if not (rx or ry or rz):
         return tuple(v)
@@ -141,7 +142,7 @@ def _rotate_around(rotation_deg, origin, v):
 
 
 # ---------------------------------------------------------------------------
-# UV allocator (shelf packing with gap between regions)
+# Alocador de UV (shelf packing com gap entre regiões)
 # ---------------------------------------------------------------------------
 
 class UVAllocator:
@@ -162,8 +163,8 @@ class UVAllocator:
         rh = max(1, int(round(rh)))
         if rw + 2 * self.margin > self.w or rh + 2 * self.margin > self.h:
             raise ValueError(
-                f"region '{key}' ({rw}x{rh}px) does not fit in texture {self.w}x{self.h} "
-                f"(margin {self.margin}px). Increase tex_w/tex_h or reduce density."
+                f"região '{key}' ({rw}x{rh}px) não cabe na textura {self.w}x{self.h} "
+                f"(margem {self.margin}px). Aumente tex_w/tex_h ou reduza a densidade."
             )
         ew = rw + self.gap
         eh = rh + self.gap
@@ -187,8 +188,8 @@ class UVAllocator:
                 best = (maxy, cx)
         if best is None:
             raise ValueError(
-                f"texture {self.w}x{self.h} full while allocating '{key}' ({rw}x{rh}px). "
-                f"Increase tex_w/tex_h, reduce density, or split into several models."
+                f"textura {self.w}x{self.h} cheia ao alocar '{key}' ({rw}x{rh}px). "
+                f"Aumente tex_w/tex_h, reduza density, ou divida em vários modelos."
             )
         maxy, cx = best
         y = maxy
@@ -221,7 +222,7 @@ class UVAllocator:
 
 
 # ---------------------------------------------------------------------------
-# Model nodes
+# Nós do modelo
 # ---------------------------------------------------------------------------
 
 class FaceState:
@@ -287,13 +288,13 @@ class Cube(_Node):
         return [(self.frm[i] + self.to[i]) / 2 for i in range(3)]
 
     def mirror(self, axis, center):
-        """Mirrors the cube on the plane axis=center, replicating Blockbench's flip().
+        """Espelha o cubo no plano axis=center, replicando flip() do Blockbench.
 
-        axis: 0=X, 1=Y, 2=Z. center is the plane coordinate (e.g., 8 = grid center).
-        Face data is swapped between pairs and UVs are mirrored.
+        axis: 0=X, 1=Y, 2=Z. O centro é a coordenada do plano (ex.: 8 = centro da grade).
+        Face data é trocada entre os pares e as UVs são espelhadas.
         """
         if axis not in (0, 1, 2):
-            raise ValueError("axis must be 0 (X), 1 (Y) or 2 (Z)")
+            raise ValueError("axis deve ser 0 (X), 1 (Y) ou 2 (Z)")
         c = float(center)
         r = self.rotation
         r[(axis + 1) % 3] = _num(r[(axis + 1) % 3] * -1)
@@ -313,13 +314,13 @@ class Cube(_Node):
         def flip_v(fs):
             fs.uv = [fs.uv[0], fs.uv[3], fs.uv[2], fs.uv[1]]
 
-        def fx(fs):  # mirror of the face on X
+        def fx(fs):  # espelhamento em X da face
             if fs.rotation in (90, 270):
                 flip_v(fs)
             else:
                 flip_u(fs)
 
-        def fy(fs):  # mirror of the face on Y
+        def fy(fs):  # espelhamento em Y da face
             if fs.rotation in (90, 270):
                 flip_u(fs)
             else:
@@ -347,8 +348,8 @@ class Cube(_Node):
 class Mesh(_Node):
     def __init__(self, name, vertices, faces, origin, rotation, color=None):
         super().__init__(name, "mesh")
-        self.vertices = [tuple(float(c) for c in v) for v in vertices]  # authored (absolute)
-        self.faces = []  # list of dicts {"vertices": (i,...), "uv": [(u,v), ...] | None}
+        self.vertices = [tuple(float(c) for c in v) for v in vertices]  # autorais (absolutos)
+        self.faces = []  # lista de dicts {"vertices": (i,...), "uv": [(u,v), ...] | None}
         for f in faces:
             if isinstance(f, dict):
                 vis = tuple(int(i) for i in f["vertices"])
@@ -357,10 +358,10 @@ class Mesh(_Node):
                 vis = tuple(int(i) for i in f)
                 uvs = None
             if len(vis) < 3:
-                raise ValueError(f"mesh({name}): face with fewer than 3 vertices: {vis}")
+                raise ValueError(f"mesh({name}): face com menos de 3 vértices: {vis}")
             for i in vis:
                 if not (0 <= i < len(self.vertices)):
-                    raise ValueError(f"mesh({name}): face references non-existent vertex {i}")
+                    raise ValueError(f"mesh({name}): face referencia vértice inexistente {i}")
             self.faces.append({"vertices": vis, "uv": uvs})
         self.origin = _v3(origin, f"mesh({name}) origin")
         self.rotation = _v3(rotation or (0, 0, 0), f"mesh({name}) rotation")
@@ -368,7 +369,7 @@ class Mesh(_Node):
 
     def mirror(self, axis, center):
         if axis not in (0, 1, 2):
-            raise ValueError("axis must be 0 (X), 1 (Y) or 2 (Z)")
+            raise ValueError("axis deve ser 0 (X), 1 (Y) ou 2 (Z)")
         c = float(center)
         r = self.rotation
         r[(axis + 1) % 3] = _num(r[(axis + 1) % 3] * -1)
@@ -377,8 +378,8 @@ class Mesh(_Node):
             tuple((2 * c - v[axis]) if i == axis else v[i] for i in range(3))
             for v in self.vertices
         ]
-        # mirroring inverts orientation: reverse the vertex order of each face
-        # (and the matching UVs) to keep the normal pointing outward.
+        # espelhamento inverte a orientação: reverter ordem dos vértices de cada face
+        # (e as UVs correspondentes) para manter normal apontando para fora.
         new_faces = []
         for f in self.faces:
             vis = tuple(reversed(f["vertices"]))
@@ -392,31 +393,33 @@ class Mesh(_Node):
 
 
 # ---------------------------------------------------------------------------
-# Model
+# Modelo
 # ---------------------------------------------------------------------------
 
 class Model:
     def __init__(self, name="model", tex_w=64, tex_h=64, density=2, gap=1, margin=1):
         if density <= 0:
-            raise ValueError("density must be > 0 (pixels per unit)")
+            raise ValueError("density deve ser > 0 (pixels por unidade)")
         self.name = name
         self.tex_w = int(tex_w)
         self.tex_h = int(tex_h)
         self.density = float(density)
         self.margin = int(margin)
         self.alloc = UVAllocator(tex_w, tex_h, gap=gap, margin=margin)
+        self._uv_shared = {}  # cache de ilha única por elemento (uv="cylindrical" etc.)
         self.groups = []
         self.elements = []
         self.root_nodes = []
         self.texture_png = None
         self.texture_name = "texture.png"
         self.texture_uuid = det_uuid("texture", name)
-        self.textures = []  # list of (png_bytes, name, uuid) - multi-texture support
+        self.textures = []  # lista de (png_bytes, name, uuid) - suporte multi-textura
         self.animations = []
-        # uuid -> group names, as they came from the file (used by preserve_animations)
+        # uuid -> nome dos grupos, como vieram do arquivo (usado por preserve_animations)
         self.loaded_group_names = {}
 
-    # -- construction -------------------------------------------------------
+    # -- construção ---------------------------------------------------------
+
     def _resolve_group(self, group):
         if group is None:
             return None
@@ -426,8 +429,8 @@ class Model:
             for g in self.groups:
                 if g.name == group:
                     return g
-            raise ValueError(f"group {group!r} does not exist (create it with m.group first)")
-        raise TypeError("group must be a Group, group name or None")
+            raise ValueError(f"grupo {group!r} não existe (crie com m.group antes)")
+        raise TypeError("group deve ser Group, nome de grupo ou None")
 
     def _attach(self, node, group):
         g = self._resolve_group(group)
@@ -442,7 +445,7 @@ class Model:
             self.elements.append(node)
 
     def locator(self, name, origin=(0, 0, 0), parent=None, rotation=(0, 0, 0)):
-        """Creates a locator (empty group used as an attach/effect point)."""
+        """Cria um locator (grupo vazio usado como ponto de attach/efeito)."""
         g = self.group(name, origin=origin, rotation=rotation, parent=parent)
         g._locator = True
         return g
@@ -460,24 +463,24 @@ class Model:
 
     def cube(self, name, frm, to, group=None, origin=None, rotation=None,
              inflate=0.0, mirror_uv=False, faces=None, uv=None, color=None):
-        """Creates a cube with automatic UV (per face) or explicit UV.
+        """Cria um cubo com UV automática (por face) ou explícita.
 
-        faces: None = all 6; list to enable a subset (e.g., ["north","up"]).
-        uv: None = auto-allocate per face; [u1,v1,u2,v2] = same region for all;
-            dict {"north": [u1,v1,u2,v2], ...} = region per face.
-        origin: pivot; default = cube center.
+        faces: None = todas as 6; lista para habilitar subconjunto (ex.: ["north","up"]).
+        uv: None = auto-alocar por face; [u1,v1,u2,v2] = mesma região para todas;
+            dict {"north": [u1,v1,u2,v2], ...} = região por face.
+        origin: pivô; default = centro do cubo.
         """
         frm = _v3(frm, f"cube({name}) from")
         to = _v3(to, f"cube({name}) to")
         if name in {c.name for c in self.elements}:
-            raise ValueError(f"an element named {name!r} already exists (names must be unique)")
+            raise ValueError(f"já existe elemento chamado {name!r} (nomes devem ser únicos)")
         if origin is None:
             origin = [(frm[i] + to[i]) / 2 for i in range(3)]
         cube = Cube(name, frm, to, origin, rotation, inflate, mirror_uv, color)
         enabled = set(DIRECTIONS if faces is None else faces)
         for d in enabled:
             if d not in DIRECTIONS:
-                raise ValueError(f"invalid face {d!r}; use {DIRECTIONS}")
+                raise ValueError(f"face inválida {d!r}; use {DIRECTIONS}")
 
         dims = [abs(to[i] - frm[i]) for i in range(3)]
         face_units = {
@@ -496,9 +499,9 @@ class Model:
             if uv is None:
                 if self.alloc is None:
                     raise ValueError(
-                        f"cube({name!r}): model loaded from file has no UV allocator. "
-                        "Pass uv=[u1,v1,u2,v2] (or a dict per face) explicitly, or call "
-                        "reset_alloc() first (careful: may overlap existing UVs)."
+                        f"cube({name!r}): modelo carregado de arquivo não tem alocador de UV. "
+                        "Passe uv=[u1,v1,u2,v2] (ou dict por face) explícito, ou chame "
+                        "reset_alloc() antes (cuidado: pode sobrepor UVs já existentes)."
                     )
                 w_px = self._px(face_units[d][0])
                 h_px = self._px(face_units[d][1])
@@ -512,11 +515,22 @@ class Model:
         return cube
 
     def mesh(self, name, vertices, faces, group=None, origin=None, rotation=None,
-             uv="planar", color=None):
-        """Creates a mesh (only format free). faces = list of lists of CCW indices (front facing out).
+             uv="planar", color=None, uv_axis=None):
+        """Cria um mesh (só formato free). faces = lista de listas de índices CCW (frente p/ fora).
 
-        uv: "planar" (auto-project), None (no UV -> solid texture from the corner), or a list
-        of [(u,v), ...] per face, aligned with each face's vertices.
+        uv:
+          "planar"      ilha própria por face (padrão histórico; bom p/ peças chatas)
+          "cylindrical" UMA ilha para o mesh inteiro, enrolada no eixo (tubo, membro, tronco)
+          "strip"       alias de "cylindrical" (banda contínua p/ listras que dão a volta)
+          "spherical"   UMA ilha esférica (cabeça, domo, fruta)
+          "project"     UMA ilha projetada no eixo (engrenagem, escudo, lâmina chata)
+          [u1,v1,u2,v2] UMA ilha mapeada nesse retângulo (pinta com um só panel())
+          None          sem UV → cor sólida do canto (0,0)
+          [(u,v), ...]  lista por face (controle manual, comporta-se como antes)
+
+        Uma ilha compartilhada evita o "textura cheia": o mesh curvo deixa de gastar
+        1 região por face e passa a ser pintável com um `Canvas.panel()` só.
+        uv_axis: 0=X, 1=Y (padrão), 2=Z — eixo de revolução/projeção.
         """
         verts = [tuple(float(c) for c in v) for v in vertices]
         if origin is None:
@@ -526,7 +540,13 @@ class Model:
                 (min(v[2] for v in verts) + max(v[2] for v in verts)) / 2,
             ]
         m = Mesh(name, verts, faces, origin, rotation, color=color)
-        if uv == "planar":
+        axis = 1 if uv_axis is None else int(uv_axis)
+        if _is_rect(uv):
+            self._uv_into_rect(m, verts, [float(x) for x in uv], axis)
+        elif isinstance(uv, str) and uv in ("cylindrical", "strip", "spherical", "project"):
+            mode = "cylindrical" if uv == "strip" else uv
+            self._uv_one_island(m, verts, mode, axis)
+        elif uv == "planar":
             for fi, f in enumerate(m.faces):
                 rect = self._planar_face_rect(name, fi, f["vertices"], verts)
                 f["uv"] = rect
@@ -534,12 +554,100 @@ class Model:
             for f, uvs in zip(m.faces, uv):
                 f["uv"] = uvs
         elif uv is not None:
-            raise ValueError("uv must be 'planar', None or a list of UVs per face")
+            raise ValueError(
+                "uv deve ser 'planar'|'cylindrical'|'strip'|'spherical'|'project', "
+                "[u1,v1,u2,v2], None ou lista de UVs por face"
+            )
         self._attach(m, group)
         return m
 
+    # -- UV compartilhada (uma ilha por mesh) -------------------------------
+
+    def _shared_rect(self, key, du, dv):
+        """Uma região só, reaproveitada por todas as faces do mesmo elemento."""
+        if self.alloc is None:
+            raise ValueError(
+                f"mesmo problema do cube: modelo carregado não tem alocador. Passe "
+                f"uv=[u1,v1,u2,v2] explícito ou chame reset_alloc()."
+            )
+        cached = getattr(self, "_uv_shared", None)
+        if cached is None:
+            cached = self._uv_shared = {}
+        if key not in cached:
+            cached[key] = self.alloc.alloc(key, self._px(max(du, 0.01)), self._px(max(dv, 0.01)))
+        return list(cached[key])
+
+    def _uv_one_island(self, m, verts, mode, axis):
+        """Projeta TODAS as faces numa única região UV (sem estourar a textura)."""
+        others = [a for a in range(3) if a != axis]
+        cx = [sum(v[i] for v in verts) / max(len(verts), 1) for i in range(3)]
+        per_face = []
+        for f in m.faces:
+            pts = [verts[i] for i in f["vertices"]]
+            local = []
+            for p in pts:
+                if mode == "project":
+                    u, v = p[others[0]], p[others[1]]
+                else:
+                    d = [p[i] - cx[i] for i in range(3)]
+                    if mode == "spherical":
+                        r = math.sqrt(sum(c * c for c in d)) or 1e-9
+                        u = math.atan2(d[others[1]], d[others[0]]) / (2 * math.pi)
+                        v = math.asin(max(-1.0, min(1.0, d[axis] / r))) / math.pi
+                    else:  # cylindrical
+                        u = math.atan2(d[others[1]], d[others[0]]) / (2 * math.pi)
+                        v = p[axis]
+                local.append((u, v))
+            per_face.append(local)
+        # desfaz o salto da costura (uma face que cruza o "0" do ângulo)
+        if mode in ("cylindrical", "spherical"):
+            for local in per_face:
+                us = [u for (u, _) in local]
+                if max(us) - min(us) > 0.5:
+                    for k, (u, v) in enumerate(local):
+                        if u < 0:
+                            local[k] = (u + 1.0, v)
+        allu = [u for local in per_face for (u, _) in local]
+        allv = [v for local in per_face for (_, v) in local]
+        u0, u1, v0, v1 = min(allu), max(allu), min(allv), max(allv)
+        span_u, span_v = max(u1 - u0, 1e-6), max(v1 - v0, 1e-6)
+        # largura/altura da região em UNIDADES, para o texel ficar quadrado:
+        # no cilindro o u é fração de volta → vira comprimento de arco.
+        r = _mean_radius(verts, cx, axis)
+        du_units = span_u * (2 * math.pi * r if mode == "cylindrical" else 1.0)
+        rect = self._shared_rect(f"{m.name}:island:{mode}", du_units, span_v)
+        for f, local in zip(m.faces, per_face):
+            f["uv"] = [
+                (rect[0] + (u - u0) / span_u * (rect[2] - rect[0]),
+                 rect[1] + (v - v0) / span_v * (rect[3] - rect[1]))
+                for (u, v) in local
+            ]
+
+    def _uv_into_rect(self, m, verts, rect, axis=None):
+        """Mapeia o mesh INTEIRO dentro de um retângulo UV, sem distorcer.
+
+        Serve para pintar uma peça com um `panel()` só, ou para reusar uma região
+        que você já criou (atlas manual).
+        """
+        ext = [max(v[i] for v in verts) - min(v[i] for v in verts) for i in range(3)]
+        if axis is None or axis < 0:
+            axis = ext.index(min(ext))  # eixo mais "chato" = melhor plano de projeção
+        others = [a for a in range(3) if a != axis]
+        u0, v0 = min(v[others[0]] for v in verts), min(v[others[1]] for v in verts)
+        su, sv = max(ext[others[0]], 1e-6), max(ext[others[1]], 1e-6)
+        rw, rh = rect[2] - rect[0], rect[3] - rect[1]
+        k = min(rw / su, rh / sv)  # escala uniforme: nada de stretch
+        off_u = rect[0] + (rw - su * k) / 2
+        off_v = rect[1] + (rh - sv * k) / 2
+        for f in m.faces:
+            f["uv"] = [
+                (off_u + (verts[i][others[0]] - u0) * k,
+                 off_v + (verts[i][others[1]] - v0) * k)
+                for i in f["vertices"]
+            ]
+
     def _planar_face_rect(self, name, fi, vidx, verts):
-        """Auto planar UV: project the face onto a plane and map the bbox to the allocated region."""
+        """Auto-UV planar: projeta a face num plano e mapeia a bbox na região alocada."""
         p = [verts[i] for i in vidx]
         n = _face_normal(p)
         up = (0.0, 1.0, 0.0)
@@ -549,7 +657,7 @@ class Model:
         else:
             t = _cross(up, n)
             t = _norm(t)
-        b = _cross(n, t)  # "top of the screen"
+        b = _cross(n, t)  # "cima da tela"
         proj = [(_dot(v, t), -_dot(v, b)) for v in p]
         u0 = min(c[0] for c in proj)
         u1 = max(c[0] for c in proj)
@@ -565,11 +673,12 @@ class Model:
             uvs.append((rect[0] + fu * (rect[2] - rect[0]), rect[1] + fv * (rect[3] - rect[1])))
         return uvs
 
-    # -- texture ------------------------------------------------------------
+    # -- textura ------------------------------------------------------------
+
     def attach_texture_bytes(self, png_bytes, name="texture.png"):
         if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
-            raise ValueError("attach_texture: the bytes are not a valid PNG")
-        # skip exact duplicates
+            raise ValueError("attach_texture: os bytes não são um PNG válido")
+        # evita duplicata exata
         for (p, n, u) in self.textures:
             if p == bytes(png_bytes) and n == name:
                 self._sync_primary()
@@ -578,6 +687,24 @@ class Model:
         self.textures.append((bytes(png_bytes), name, uuid))
         self._sync_primary()
         return len(self.textures) - 1
+
+    def set_texture_bytes(self, png_bytes, name="texture.png"):
+        """SUBSTITUI a textura principal (repintura / iteração de pintura).
+
+        `attach_texture_bytes` ADICIONA ao arquivo e `_sync_primary` sempre usa a
+        PRIMEIRA — então repintar e chamar `attach_texture_bytes` de novo é
+        ignorado silenciosamente (o render/GLB continuam na textura antiga).
+        Use `set_texture_bytes` quando você já tem uma textura e quer trocá-la
+        (ex.: booleans que mudam UVs e exigem repintar as paredes novas).
+        """
+        if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("set_texture: os bytes não são um PNG válido")
+        if self.textures:
+            self.textures[0] = (bytes(png_bytes), name, self.textures[0][2])
+        else:
+            self.textures = [(bytes(png_bytes), name, det_uuid("texture", f"{name}:0"))]
+        self._sync_primary()
+        return 0
 
     def _sync_primary(self):
         if self.textures:
@@ -598,13 +725,14 @@ class Model:
             name = name or "texture.png"
         return self.attach_texture_bytes(data, name)
 
-    # -- loading from file ---------------------------------------------------
+    # -- carregar de arquivo ------------------------------------------------
+
     @classmethod
     def load(cls, path):
-        """Loads an existing .bbmodel for editing (format 5.0 or 4.x).
+        """Carrega um .bbmodel existente para edição (formato 5.0 ou 4.x).
 
-        Note: the UV allocator is not rebuilt — new cubes in a loaded model
-        require explicit uv=[...] or reset_alloc().
+        Nota: o alocador de UV não é reconstruído — cubos novos no modelo
+        carregado exigem uv=[...] explícito ou reset_alloc().
         """
         with open(path, encoding="utf-8") as fh:
             return cls.from_dict(json.load(fh))
@@ -625,7 +753,7 @@ class Model:
         if m.textures:
             m._sync_primary()
         if sum(1 for t in textures if str((t or {}).get("source", "")).startswith("data:")) > 1:
-            print("warning: multiple embedded textures; experimental support (UVs on the primary texture)",
+            print("aviso: múltiplas texturas embutidas; suporte experimental (UVs na textura primária)",
                   file=sys.stderr)
 
         node_by_uuid = {}
@@ -662,7 +790,7 @@ class Model:
                     vis = []
                     for v in f.get("vertices") or []:
                         if str(v) not in idx_of:
-                            raise ValueError(f"mesh {name!r}: face f{fk} references non-existent vertex {v}")
+                            raise ValueError(f"mesh {name!r}: face f{fk} referencia vértice {v} inexistente")
                         vis.append(idx_of[str(v)])
                     uvraw = f.get("uv")
                     uv = None
@@ -740,7 +868,7 @@ class Model:
             (g or {}).get("uuid"): (g or {}).get("name")
             for g in (d.get("groups") or []) if isinstance(g, dict)
         }
-        # 4.x outliner nests group data: recover uuid->name from there too
+        # outliner 4.x aninha os dados do grupo: recupera uuid->nome dali também
         def _scan_outliner(nodes):
             for n in nodes or []:
                 if isinstance(n, dict):
@@ -751,13 +879,14 @@ class Model:
         return m
 
     def reset_alloc(self, gap=1, margin=1):
-        """Creates a new UV allocator (only for loaded models). May overlap existing UVs."""
+        """Cria um alocador de UV novo (só para modelos carregados). Pode sobrepor UVs existentes."""
         self.alloc = UVAllocator(self.tex_w, self.tex_h, gap=gap, margin=margin)
         return self.alloc
 
-    # -- derived data -------------------------------------------------------
+    # -- dados derivados ----------------------------------------------------
+
     def uv_regions(self):
-        """Map {(element, face): [u1,v1,u2,v2]} for painting the texture."""
+        """Mapa {(elemento, face): [u1,v1,u2,v2]} para pintar a textura."""
         out = {}
         for el in self.elements:
             if isinstance(el, Cube):
@@ -770,6 +899,24 @@ class Model:
                         us = [u for (u, _) in f["uv"]]
                         vs = [v for (_, v) in f["uv"]]
                         out[(el.name, f"f{i}")] = [min(us), min(vs), max(us), max(vs)]
+        return out
+
+    def uv_polys(self):
+        """Mapa {(elemento, face): [(u,v), ...]} — o polígono REAL da ilha.
+
+        Use com `Canvas.fill_poly`/`outline_poly`: em mesh curvo o `fill_region`
+        pinta o retângulo inteiro e vaza para as ilhas vizinhas.
+        """
+        out = {}
+        for el in self.elements:
+            if isinstance(el, Cube):
+                for d, fs in el.faces.items():
+                    if fs.enabled:
+                        out[(el.name, d)] = face_uv_corners(fs.uv, fs.rotation)
+            else:
+                for i, f in enumerate(el.faces):
+                    if f["uv"]:
+                        out[(el.name, f"f{i}")] = [tuple(p) for p in f["uv"]]
         return out
 
     def stats(self):
@@ -798,8 +945,8 @@ class Model:
             "tex_used_pct": round(100.0 * area / total, 1) if total else 0.0,
         }
 
-    def validate(self, style=False, detail=False, kind="default"):
-        """Runs bbcheck on the in-memory model. Returns the check dict."""
+    def validate(self, style=False, detail=False, tipo="padrao", topology=False):
+        """Roda bbcheck sobre o modelo em memória. Retorna dict do check."""
         import os, sys
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import bbcheck
@@ -808,8 +955,8 @@ class Model:
         except ValueError:
             d = None
         if d is None:
-            return bbcheck.check({}, style=style, detail=detail, kind=kind)
-        return bbcheck.check(d, style=style, detail=detail, kind=kind)
+            return bbcheck.check({}, style=style, detail=detail, tipo=tipo, topology=topology)
+        return bbcheck.check(d, style=style, detail=detail, tipo=tipo, topology=topology)
 
     def animation(self, name, loop="loop", length=1.0):
         for a in self.animations:
@@ -834,7 +981,7 @@ class Model:
                 bone_uuid = g.uuid
                 break
         if bone_uuid is None:
-            raise ValueError(f"bone/group {bone!r} does not exist")
+            raise ValueError(f"osso/grupo {bone!r} não existe")
         animators = anim.setdefault("animators", {})
         an = animators.setdefault(bone_uuid, {"name": bone, "type": "bone", "keyframes": []})
         an["name"] = bone
@@ -860,7 +1007,7 @@ class Model:
         return chain
 
     def _element_world_transform(self, el):
-        """Returns a function that takes an authored point into world space."""
+        """Devolve função que leva um ponto autoral para o espaço do mundo."""
         el_rot = el.rotation
         el_origin = el.origin
         chain = [(g.rotation, g.origin) for g in self._ancestor_chain(el)]
@@ -874,10 +1021,10 @@ class Model:
         return f
 
     def bake(self):
-        """Flattens the model into triangles with per-corner UV. Used by GLB and render.
+        """Achata o modelo em triângulos com UV por canto. Usado pelo GLB e pelo render.
 
-        Returns dict: tris = [ (p0, p1, p2, uv0, uv1, uv2), ... ] with p in world space
-        and uv in texture pixels.
+        Retorna dict: tris = [ (p0, p1, p2, uv0, uv1, uv2), ... ] com p em espaço mundo
+        e uv em pixels da textura.
         """
         tris = []
         for el in self.elements:
@@ -891,11 +1038,11 @@ class Model:
                     fs = el.faces[d]
                     if not fs.enabled:
                         continue
-                    idx = FACE_VERTICES[d]  # internal order (v0..v3)
-                    corners = face_uv_corners(fs.uv, fs.rotation)  # k-th vertex -> k-th corner
+                    idx = FACE_VERTICES[d]  # ordem interna (v0..v3)
+                    corners = face_uv_corners(fs.uv, fs.rotation)  # k-ésimo vértice -> k-ésimo canto
                     pts = [verts[i] for i in idx]
                     uvs = corners
-                    # winding matches Blockbench's OBJ exporter: tris (2,1,0) and (3,2,0)
+                    # Winding: idêntico ao exportador OBJ do BB -> tris (2,1,0) e (3,2,0)
                     tris.append((pts[2], pts[1], pts[0], uvs[2], uvs[1], uvs[0]))
                     tris.append((pts[3], pts[2], pts[0], uvs[3], uvs[2], uvs[0]))
             else:
@@ -909,13 +1056,14 @@ class Model:
                                      cuvs[0], cuvs[i], cuvs[i + 1]))
         return {"tris": tris, "tex_w": self.tex_w, "tex_h": self.tex_h, "png": self.texture_png}
 
-    # -- serialization ------------------------------------------------------
+    # -- serialização -------------------------------------------------------
+
     def to_dict(self):
         if any(c.faces and any(fs.enabled for fs in c.faces.values()) for c in self.elements
                if isinstance(c, Cube)) and not self.textures and self.texture_png is None:
             raise ValueError(
-                "model has faces with texture but no texture attached. "
-                "Call attach_texture(...) before saving."
+                "modelo tem faces com textura mas nenhuma textura anexada. "
+                "Chame attach_texture(...) antes de salvar."
             )
         elements = []
         for el in self.elements:
@@ -1046,21 +1194,21 @@ class Model:
 
 
 # ---------------------------------------------------------------------------
-# Animation preservation across builds
+# Preservação de animações entre builds
 # ---------------------------------------------------------------------------
 
 def preserve_animations(prev, model):
-    """Copies animations from a previous model into the freshly built `model`.
+    """Copia as animações de um modelo anterior para o `model` recém-construído.
 
-    `prev` can be: a .bbmodel dict, a path to a .bbmodel, or a loaded Model.
+    `prev` pode ser: um dict .bbmodel, um caminho .bbmodel, ou um Model carregado.
 
-    Why it exists: `animations.animators` is indexed by the bone (group) UUID.
-    A rebuild reconstructs the hierarchy, so the keys must be remapped by bone
-    NAME. Bones that disappeared from the new rig are dropped with a warning
-    (the rest of the animation is preserved).
+    Por que existe: `animations.animators` é indexado pelo UUID do osso (grupo).
+    Um rebuild reconstrói a hierarquia, então as chaves precisam ser remapeadas
+    pelo NOME do osso. Ossos que sumiram do novo rig são descartados com aviso
+    (o resto da animação é preservado).
 
-    Golden rule: call BEFORE m.save()/bburl.build_url(), otherwise animations
-    vanish from the .bbmodel and from the web app link.
+    Regra de ouro: chame ANTES de m.save()/bburl.build_url(), senão as animações
+    somem do .bbmodel e do link do web app.
     """
     import copy
 
@@ -1081,7 +1229,7 @@ def preserve_animations(prev, model):
         with open(prev, encoding="utf-8") as fh:
             return preserve_animations(json.load(fh), model)
     else:
-        raise TypeError("prev must be a dict, a .bbmodel path or a Model")
+        raise TypeError("prev deve ser dict, caminho .bbmodel ou Model")
 
     if not anims:
         return model
@@ -1109,18 +1257,32 @@ def preserve_animations(prev, model):
         out.append(a)
 
     if dropped:
-        print(f"warning: animation preserved without missing bones: {sorted(dropped)}",
+        print(f"aviso: animação preservada sem ossos inexistentes: {sorted(dropped)}",
               file=sys.stderr)
     model.animations = out
     return model
 
 
 # ---------------------------------------------------------------------------
-# geometric utilities
+# util geométrico
 # ---------------------------------------------------------------------------
 
 def _dot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _is_rect(uv):
+    """[u1,v1,u2,v2] numérico? (distingue de lista de UVs por face)."""
+    return (isinstance(uv, (list, tuple)) and len(uv) == 4
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in uv))
+
+
+def _mean_radius(verts, center, axis):
+    """Raio médio em torno do eixo — converte fração de volta em comprimento de arco."""
+    others = [a for a in range(3) if a != axis]
+    rs = [math.hypot(v[others[0]] - center[others[0]],
+                     v[others[1]] - center[others[1]]) for v in verts]
+    return (sum(rs) / max(len(rs), 1)) or 1.0
 
 
 def _cross(a, b):
@@ -1168,9 +1330,9 @@ def _smoke_test():
 
     m = Model("smoke", tex_w=32, tex_h=32, density=1)
     g_root = m.group("root", origin=[8, 0, 8])
-    g_gone = m.group("ghost", origin=[8, 0, 8])
-    c = m.cube("block", [6, 0, 6], [10, 4, 10], group=g_root)
-    dup = m.cube("block_l", [6, 0, 6], [10, 4, 10], group=g_root, origin=[8, 0, 8])
+    g_gone = m.group("fantasma", origin=[8, 0, 8])
+    c = m.cube("bloco", [6, 0, 6], [10, 4, 10], group=g_root)
+    dup = m.cube("bloco_l", [6, 0, 6], [10, 4, 10], group=g_root, origin=[8, 0, 8])
     dup_east = list(dup.faces["east"].uv)
     dup.mirror(0, 8)
     m.attach_texture_bytes(tiny_png())
@@ -1180,7 +1342,7 @@ def _smoke_test():
     assert isinstance(d["outliner"][0], dict) and d["outliner"][0]["children"]
     fs = d["elements"][1]["faces"]
     assert fs["west"]["uv"] == [dup_east[2], dup_east[1], dup_east[0], dup_east[3]], \
-        "mirror must swap west/east + flip U"
+        "mirror deve trocar west/east + flip U"
     assert c.faces["north"].enabled and not None
     baked = m.bake()
     assert len(baked["tris"]) == 2 * 2 * 6
@@ -1189,51 +1351,51 @@ def _smoke_test():
     path = os.path.join(tempfile.gettempdir(), "bbmodel_smoke.bbmodel")
     m.save(path)
     ld = Model.load(path)
-    assert ld.to_dict() == d, "save/load roundtrip diverged"
-    assert ld.bake()["tris"] == baked["tris"], "save/load roundtrip changed geometry"
+    assert ld.to_dict() == d, "roundtrip save/load divergiu"
+    assert ld.bake()["tris"] == baked["tris"], "roundtrip save/load mudou a geometria"
     assert ld.groups[0].children and ld.root_nodes and ld.root_nodes[0] is ld.groups[0]
     try:
-        ld.cube("new", [0, 0, 0], [2, 2, 2], group="root")
-        raise SystemExit("should have refused a cube without UV in a loaded model")
+        ld.cube("novo", [0, 0, 0], [2, 2, 2], group="root")
+        raise SystemExit("deveria ter recusado cubo sem UV em modelo carregado")
     except ValueError as exc:
-        assert "allocator" in str(exc)
+        assert "alocador" in str(exc)
     ld.reset_alloc()
-    ld.cube("new", [0, 0, 0], [2, 2, 2], group="root")
+    ld.cube("novo", [0, 0, 0], [2, 2, 2], group="root")
 
-    # --- deterministic uuids + animation preservation ---------------------
+    # --- uuids determinísticos + preservação de animações ---------------------
     assert det_uuid("group", "root") == det_uuid("group", "root")
     assert det_uuid("group", "root") != det_uuid("cube", "root")
 
-    # animation with 2 bones; one of them disappears in the rebuild
+    # animação com 2 ossos; um deles some no rebuild
     anim = [{
-        "uuid": guid(), "name": "fly", "loop": "loop", "length": 1,
+        "uuid": guid(), "name": "voar", "loop": "loop", "length": 1,
         "animators": {
             g_root.uuid: {"name": "root", "type": "bone", "keyframes": [
                 {"uuid": guid(), "channel": "position", "time": 0,
                  "data_points": [{"x": 0, "y": 0, "z": 0}]}]},
-            g_gone.uuid: {"name": "ghost", "type": "bone", "keyframes": [
+            g_gone.uuid: {"name": "fantasma", "type": "bone", "keyframes": [
                 {"uuid": guid(), "channel": "rotation", "time": 0,
                  "data_points": [{"x": 0, "y": 0, "z": 90}]}]},
         },
     }]
     m.animations = anim
-    assert m.to_dict()["animations"][0]["name"] == "fly", "to_dict must emit animations"
+    assert m.to_dict()["animations"][0]["name"] == "voar", "to_dict deve emitir animações"
 
-    # rebuild: same hierarchy, same script -> bone keeps its UUID
+    # rebuild: mesmas hierarquia, mesmo script -> osso mantém o UUID
     m2 = Model("smoke", tex_w=64, tex_h=64, density=2)
     root2 = m2.group("root")
     m2.cube("a", [0, 0, 0], [4, 4, 4], group=root2)
     m2.attach_texture_bytes(tiny_png())
-    assert root2.uuid == g_root.uuid, "group uuid must be stable across builds"
+    assert root2.uuid == g_root.uuid, "uuid de grupo deve ser estável entre builds"
 
     preserve_animations({"groups": [
         {"uuid": g_root.uuid, "name": "root"},
-        {"uuid": g_gone.uuid, "name": "ghost"}], "animations": anim}, m2)
+        {"uuid": g_gone.uuid, "name": "fantasma"}], "animations": anim}, m2)
     assert len(m2.animations) == 1
     kept = m2.animations[0]["animators"]
-    assert list(kept) == [root2.uuid], "only existing bones must remain"
+    assert list(kept) == [root2.uuid], "só ossos existentes devem sobrar"
     assert kept[root2.uuid]["name"] == "root"
-    assert m2.to_dict()["animations"], "preserved animations must reach to_dict"
+    assert m2.to_dict()["animations"], "animações preservadas precisam chegar no to_dict"
     os.unlink(path)
     print("smoke OK —", m.stats())
 

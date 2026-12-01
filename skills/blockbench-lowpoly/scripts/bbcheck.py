@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
 """
-bbcheck.py — validator for .bbmodel files (format 5.0, tolerant to 4.x).
+bbcheck.py — validador de arquivos .bbmodel (formato 5.0, tolerante a 4.x).
 
-Checks invariants that break in Blockbench or in the game engine:
-uuids, outliner, texture refs, UVs out of bounds, degenerate faces,
-texel stretch, non-planar/flipped meshes, and style lint
-(pure black/white, too-large palette) with --style.
+Checa invariantes que quebram no Blockbench ou no motor de jogo:
+uuids, outliner, refs de textura, UVs fora dos limites, faces degeneradas,
+stretch de texel, meshes não-planos/virados, e lint de estilo
+(preto/branco puro, paleta grande demais) com --style.
 
-The lint applies to ANY style (cute, horror, dark, realistic):
-pure black/white fail in all of them — shadow has hue, light has hue.
+O lint vale para QUALQUER estilo (cute, terror, sombrio, realista):
+preto/branco puros reprovam em todos — sombra tem matiz, luz tem matiz.
 
-`--detail` measures FIDELITY (the gap between "box blockout" and a reference):
-missing thin piece, everything axis-aligned, no beveled shape.
+`--detail` mede FIDELIDADE (o gap entre "blockout de caixas" e uma referência):
+peça fina demais ausente, tudo alinhado aos eixos, nenhuma forma com bevel.
+Mesh entra na conta pelo bbox dos vértices — modelo 100% orgânico também é medido
+(antes o lint pulava mesh e um modelo todo curvo passava sem nenhuma checagem).
 
-Usage:
-    python3 bbcheck.py model.bbmodel [--style] [--detail] [--type mob|prop|vehicle|diorama]
-                                  [--tex texture.png]
+`--topology` (opt-in) audita a MALHA: vértice solto, vértice coincidente não
+soldado, aresta de borda (malha aberta), aresta não-manifold e n-gon grande.
+Só aviso/info: geometria aberta é legítima (asa, capa).
 
-Output: [E]/[W]/[I] lines and a summary. Exit code 1 if there is an error.
-Module usage:
+Uso:
+    python3 bbcheck.py modelo.bbmodel [--style] [--detail] [--type mob|prop|veiculo|diorama]
+                                  [--topology] [--tex textura.png]
+
+Saída: linhas [E]/[W]/[I] e resumo. Exit code 1 se houver erro.
+Uso como módulo:
     from bbcheck import check
     r = check("m.bbmodel", style=True)
     assert not r["errors"]
@@ -64,7 +70,7 @@ class Report:
         for level, items in (("E", self.errors), ("W", self.warnings), ("I", self.infos)):
             for code, msg in items:
                 print(f"[{level}] {code}: {msg}")
-        c = f"{len(self.errors)} error(s), {len(self.warnings)} warning(s), {len(self.infos)} info(s)"
+        c = f"{len(self.errors)} erro(s), {len(self.warnings)} aviso(s), {len(self.infos)} info(s)"
         print(c)
         return self.ok
 
@@ -78,27 +84,42 @@ def _num(v):
 
 
 DETAIL_TYPES = {
-    # returns (micro_fraction, thin_piece_fraction, alignment_alert)
+    # tipo: (fracção p/ "micro", fracção p/ "sem peça fina", alerta de alinhamento)
     "mob": (0.20, 0.05, 0.85),
-    "character": (0.20, 0.05, 0.85),
+    "personagem": (0.20, 0.05, 0.85),
     "prop": (0.30, 0.10, 1.01),
-    "vehicle": (0.15, 0.06, 0.90),
+    "veiculo": (0.15, 0.06, 0.90),
     "diorama": (0.25, 0.08, 0.95),
 }
 
 
-def _detail_lint(rep, elements, kind="default"):
-    """Fidelity: thin detail present, silhouette with rotation, shapes with bevel.
+def _detail_lint(rep, elements, tipo="padrao"):
+    """Fidelidade: detalhe fino presente, silhueta com rotação, formas com bevel.
 
-    kind = mob|prop|vehicle|diorama calibrates thresholds; "default" uses the
-    generic values (micro ≤25% of the largest dimension, no thin piece >8%).
+    tipo = mob|prop|veiculo|diorama calibra os limiares; "padrao" usa os valores
+    genéricos (micro ≤25% da maior dimensão, sem peça fina >8%).
+
+    Mesh entra na conta pelo bbox dos vértices: antes o lint IGNORAVA mesh, e um
+    modelo todo orgânico passava sem NENHUMA checagem de fidelidade.
     """
-    micro, min_frac, align_max = DETAIL_TYPES.get(kind, (0.25, 0.08, 1.01))
+    micro, min_frac, align_max = DETAIL_TYPES.get(tipo, (0.25, 0.08, 1.01))
     dims = []
     aligned = total = meshes = 0
     for el in elements:
+        name = el.get("name", "?")
         if el.get("type", "cube") == "mesh":
             meshes += 1
+            vs = el.get("vertices")
+            if not isinstance(vs, dict) or len(vs) < 3:
+                continue
+            pts = [p for p in vs.values() if _num3(p)]
+            if len(pts) < 3:
+                continue
+            d = [max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)]
+            if min(d) <= 1e-6:
+                continue
+            dims.append((name, min(d), max(d)))
+            total += 1  # mesh não conta como "alinhado" (a forma já quebra a caixa)
             continue
         frm, to = el.get("from"), el.get("to")
         if not (_num3(frm) and _num3(to)):
@@ -106,7 +127,7 @@ def _detail_lint(rep, elements, kind="default"):
         d = [abs(to[i] - frm[i]) for i in range(3)]
         if min(d) <= 1e-6:
             continue
-        dims.append((el.get("name", "?"), min(d), max(d)))
+        dims.append((name, min(d), max(d)))
         total += 1
         rot = el.get("rotation") or [0, 0, 0]
         if all(abs(float(r)) < 1e-6 for r in rot):
@@ -117,21 +138,75 @@ def _detail_lint(rep, elements, kind="default"):
     min_edge = min(d[1] for d in dims)
     fine = [n for (n, mn, mx) in dims if mn <= micro * scale]
     if min_edge > min_frac * scale:
-        rep.W("detail", f"[{kind}] no small piece: smallest edge {min_edge:.2f}u = "
-                        f"{100 * min_edge / scale:.0f}% of the largest dimension ({scale:.1f}u); "
-                        f"micro must be ≤{100 * micro:.0f}% — use bbkit.on_face/grid_of")
+        rep.W("detail", f"[{tipo}] nenhuma peça pequena: menor aresta {min_edge:.2f}u = "
+                        f"{100 * min_edge / scale:.0f}% da maior dimensão ({scale:.1f}u); "
+                        f"micro deve ser ≤{100 * micro:.0f}% — use bbkit.on_face/grid_of")
     else:
-        rep.I("detail", f"[{kind}] {len(fine)} detail pieces (≤{100 * micro:.0f}%); "
-                        f"smallest edge {min_edge:.2f}u at scale {scale:.1f}u")
-    if total >= 5 and aligned / total >= align_max:
-        rep.W("detail", f"[{kind}] {aligned}/{total} cubes axis-aligned — generic "
-                        f"silhouette; tilt a key piece (5-15°) or use bbkit.bevel_box/taper_box")
+        rep.I("detail", f"[{tipo}] {len(fine)} peças de detalhe (≤{100 * micro:.0f}%); "
+                        f"menor aresta {min_edge:.2f}u em escala {scale:.1f}u")
+    if aligned and total >= 5 and aligned / total >= align_max:
+        rep.W("detail", f"[{tipo}] {aligned}/{total} cubos alinhados aos eixos — silhueta "
+                        f"genérica; incline peça-chave (5-15°) ou use bbkit.bevel_box/taper_box")
     if meshes == 0 and total >= 5:
-        rep.W("detail", f"[{kind}] no beveled/tapered/cylinder shape — 100% straight "
-                        f"boxes read as blockout (bbkit.bevel_box fixes that)")
+        rep.W("detail", f"[{tipo}] nenhuma forma com bevel/taper/cilindro — 100% caixas "
+                        f"retas lê como blockout (bbkit.bevel_box mata esse ar)")
 
 
-def check(path_or_dict, style=False, tex_override=None, detail=False, kind="default"):
+def _topology_lint(rep, elements):
+    """Topologia de mesh (opt-in): verts soltos/duplicados, arestas abertas, n-gon.
+
+    Só avisos/infos: geometria aberta é legítima (asa fina, capa) e o Blockbench
+    aceita. A ideia é o agente VER o que deixou para trás, não reprovar o asset.
+    """
+    for el in elements:
+        if el.get("type", "cube") != "mesh":
+            continue
+        label = el.get("name", "?")
+        vs = el.get("vertices") or {}
+        faces = el.get("faces") or {}
+        keys = {k: tuple(round(float(c), 4) for c in v)
+                for k, v in vs.items() if _num3(v)}
+        # vértices duplicados (malha "rasgada" sem querer)
+        seen = {}
+        dupes = 0
+        for k, p in keys.items():
+            if p in seen:
+                dupes += 1
+            else:
+                seen[p] = k
+        if dupes:
+            rep.I("topology", f"{label}: {dupes} vértice(s) coincidentes (não soldados) — "
+                              f"ok se for costura de UV, senão bbform.subdiv duplica")
+        used = set()
+        edges = {}
+        for f in faces.values():
+            if not isinstance(f, dict):
+                continue
+            vis = [str(x) for x in (f.get("vertices") or [])]
+            n = len(vis)
+            if n > 4:
+                rep.I("topology", f"{label}: face com {n} vértices (n-gon) — triangule "
+                                  f"em quads/tris se a superfície enrugar")
+            for i in range(n):
+                a, b = vis[i], vis[(i + 1) % n]
+                used.add(a)
+                used.add(b)
+                edges[tuple(sorted((a, b)))] = edges.get(tuple(sorted((a, b))), 0) + 1
+        loose = [k for k in vs if str(k) not in used]
+        if loose:
+            rep.W("topology", f"{label}: {len(loose)} vértice(s) solto(s) sem face — "
+                              f"puxa UV e infla o arquivo")
+        border = sum(1 for c in edges.values() if c == 1)
+        nonman = sum(1 for c in edges.values() if c > 2)
+        if border:
+            rep.I("topology", f"{label}: {border} aresta(s) de borda (malha aberta)")
+        if nonman:
+            rep.W("topology", f"{label}: {nonman} aresta(s) compartilhada(s) por 3+ faces "
+                              f"(não-manifold) — parece geometria sobreposta")
+
+
+def check(path_or_dict, style=False, tex_override=None, detail=False, tipo="padrao",
+          topology=False):
     rep = Report()
     if isinstance(path_or_dict, dict):
         model = path_or_dict
@@ -142,33 +217,33 @@ def check(path_or_dict, style=False, tex_override=None, detail=False, kind="defa
             try:
                 model = json.load(fh)
             except json.JSONDecodeError as exc:
-                rep.E("json", f"invalid JSON: {exc}")
+                rep.E("json", f"JSON inválido: {exc}")
                 return {"errors": rep.errors, "warnings": rep.warnings, "infos": rep.infos, "report": rep}
 
     meta = model.get("meta") or {}
     fv = str(meta.get("format_version", "?"))
     fmt = meta.get("model_format", "free")
     if fv == "?":
-        rep.W("meta", "no meta.format_version (Blockbench assumes old and may migrate wrong)")
+        rep.W("meta", "sem meta.format_version (Blockbench assume antigo e pode migrar errado)")
     if fmt not in KNOWN_FORMATS:
-        rep.W("meta", f"unknown model_format {fmt!r}")
+        rep.W("meta", f"model_format {fmt!r} desconhecido")
 
     tex_w = tex_h = None
     res = model.get("resolution")
     if isinstance(res, dict):
         tex_w, tex_h = res.get("width"), res.get("height")
     elif model.get("textures"):
-        rep.W("resolution", "no resolution{width,height} with textures present")
+        rep.W("resolution", "sem resolution{width,height} com texturas presentes")
 
-    # --- textures -----------------------------------------------------------
+    # --- texturas -----------------------------------------------------------
     textures = model.get("textures") or []
     tex_pngs = {}
     for i, t in enumerate(textures):
         if not isinstance(t, dict):
-            rep.E("tex", f"textures[{i}] is not an object")
+            rep.E("tex", f"textures[{i}] não é objeto")
             continue
         if not isinstance(t.get("id"), str):
-            rep.W("tex", f"textures[{i}].id should be a string, got {t.get('id')!r}")
+            rep.W("tex", f"textures[{i}].id deveria ser string, veio {t.get('id')!r}")
         src = t.get("source") or ""
         if src.startswith("data:image/png;base64,"):
             try:
@@ -176,30 +251,30 @@ def check(path_or_dict, style=False, tex_override=None, detail=False, kind="defa
                 dec = bbtex.decode_png(png)
                 tex_pngs[i] = dec
                 if tex_w and tex_h and (dec["width"] != tex_w or dec["height"] != tex_h):
-                    rep.W("tex", f"textures[{i}] is {dec['width']}x{dec['height']} "
-                                 f"but resolution is {tex_w}x{tex_h}")
+                    rep.W("tex", f"textures[{i}] é {dec['width']}x{dec['height']} "
+                                 f"mas resolution é {tex_w}x{tex_h}")
             except Exception as exc:
-                rep.E("tex", f"textures[{i}].source does not decode as PNG: {exc}")
+                rep.E("tex", f"textures[{i}].source não decodifica como PNG: {exc}")
         elif src:
-            rep.W("tex", f"textures[{i}].source is an external path (not portable); embed as base64")
+            rep.W("tex", f"textures[{i}].source é caminho externo (não portátil); embuta em base64")
         else:
-            rep.W("tex", f"textures[{i}] has no source")
+            rep.W("tex", f"textures[{i}] sem source")
 
-    # --- elements ----------------------------------------------------------
+    # --- elementos ----------------------------------------------------------
     elements = model.get("elements") or model.get("cubes") or []
     by_uuid = {}
     for i, el in enumerate(elements):
         if not isinstance(el, dict):
-            rep.E("el", f"elements[{i}] is not an object")
+            rep.E("el", f"elements[{i}] não é objeto")
             continue
         u = el.get("uuid")
         label = el.get("name") or f"elements[{i}]"
         if not u:
-            rep.E("uuid", f"{label}: no uuid")
+            rep.E("uuid", f"{label}: sem uuid")
         elif not UUID_RE.match(str(u)):
-            rep.W("uuid", f"{label}: uuid outside the standard: {u}")
+            rep.W("uuid", f"{label}: uuid fora do padrão: {u}")
         elif u in by_uuid:
-            rep.E("uuid", f"duplicate uuid in {label} and {by_uuid[u]}")
+            rep.E("uuid", f"uuid duplicado em {label} e {by_uuid[u]}")
         by_uuid[u] = label
 
         etype = el.get("type", "cube")
@@ -208,7 +283,7 @@ def check(path_or_dict, style=False, tex_override=None, detail=False, kind="defa
         elif etype == "mesh":
             _check_mesh(rep, el, label, tex_w, tex_h, len(textures))
         else:
-            rep.I("el", f"{label}: type {etype!r} ignored by the validator")
+            rep.I("el", f"{label}: tipo {etype!r} ignorado pelo validador")
 
     # --- groups / outliner --------------------------------------------------
     groups = model.get("groups") or []
@@ -216,57 +291,60 @@ def check(path_or_dict, style=False, tex_override=None, detail=False, kind="defa
     for i, g in enumerate(groups):
         u = g.get("uuid")
         if not u:
-            rep.E("group", f"groups[{i}] ({g.get('name')!r}) has no uuid")
+            rep.E("group", f"groups[{i}] ({g.get('name')!r}) sem uuid")
         elif not UUID_RE.match(str(u)):
-            rep.W("uuid", f"group {g.get('name')!r}: uuid outside the standard")
+            rep.W("uuid", f"grupo {g.get('name')!r}: uuid fora do padrão")
         else:
             group_uuids.add(u)
         if "children" in g:
-            rep.W("group", f"group {g.get('name')!r} has children in groups[] "
-                           f"(format 5.0 separates the outliner; children go in the outliner)")
+            rep.W("group", f"grupo {g.get('name')!r} tem children em groups[] "
+                           f"(formato 5.0 separa outliner; children vai no outliner)")
 
     outliner = model.get("outliner") or []
     referenced = set()
 
     def walk_outliner(node, depth=0):
         if depth > 16:
-            rep.E("outliner", "depth > 16 (likely cycle)")
+            rep.E("outliner", "profundidade > 16 (provável ciclo)")
             return
         if isinstance(node, str):
             referenced.add(node)
             if node not in by_uuid and node not in group_uuids:
-                rep.E("outliner", f"outliner references non-existent uuid: {node}")
+                rep.E("outliner", f"outliner referencia uuid inexistente: {node}")
         elif isinstance(node, dict):
             u = node.get("uuid")
             referenced.add(u)
             if u not in group_uuids:
-                rep.E("outliner", f"group node with uuid {u} is not in groups[]")
+                rep.E("outliner", f"nó de grupo com uuid {u} não está em groups[]")
             if "name" in node:
-                rep.W("outliner", f"group node {u} repeats 'name' (redundant in 5.0)")
+                rep.W("outliner", f"nó de grupo {u} repete 'name' (redundante no 5.0)")
             for c in node.get("children") or []:
                 walk_outliner(c, depth + 1)
         else:
-            rep.E("outliner", f"invalid node: {node!r}")
+            rep.E("outliner", f"nó inválido: {node!r}")
 
     for node in outliner:
         walk_outliner(node)
 
     for u, label in by_uuid.items():
         if u not in referenced:
-            rep.W("outliner", f"element {label} exists but is not in the outliner (invisible in BB)")
+            rep.W("outliner", f"elemento {label} existe mas não está no outliner (invisível no BB)")
 
-    # --- style --------------------------------------------------------------
+    # --- estilo -------------------------------------------------------------
     tri_count = _tri_count(elements)
     if tri_count > CHAR_TRI_BUDGET:
-        rep.W("budget", f"{tri_count} triangles — above the character ceiling ({CHAR_TRI_BUDGET})")
+        rep.W("budget", f"{tri_count} triângulos — acima do teto de personagem ({CHAR_TRI_BUDGET})")
     elif tri_count > PROP_TRI_BUDGET:
-        rep.I("budget", f"{tri_count} triangles — ok for character, high for prop")
+        rep.I("budget", f"{tri_count} triângulos — ok para personagem, alto para prop")
 
     if style:
         _style_lint(rep, elements, tex_pngs, tex_override, tex_w, tex_h, fv)
 
     if detail:
-        _detail_lint(rep, elements, kind)
+        _detail_lint(rep, elements, tipo)
+
+    if topology:
+        _topology_lint(rep, elements)
 
     _uv_overlap_check(rep, elements)
     _zfight_check(rep, elements)
@@ -277,54 +355,54 @@ def check(path_or_dict, style=False, tex_override=None, detail=False, kind="defa
 def _check_cube(rep, el, label, tex_w, tex_h, n_tex, textures, fmt):
     for key in ("from", "to"):
         if not _num3(el.get(key)):
-            rep.E("cube", f"{label}: field '{key}' must be numeric [x,y,z], got {el.get(key)!r}")
+            rep.E("cube", f"{label}: campo '{key}' deve ser [x,y,z] numérico, veio {el.get(key)!r}")
     if _num3(el.get("from")) and _num3(el.get("to")):
         frm, to = el["from"], el["to"]
         for ax in range(3):
             if frm[ax] == to[ax]:
-                rep.E("cube", f"{label}: ZERO thickness on axis {'xyz'[ax]} — invisible/degenerate face")
+                rep.E("cube", f"{label}: espessura ZERO no eixo {'xyz'[ax]} — face invisível/degenerada")
             elif abs(to[ax] - frm[ax]) > 8:
-                rep.I("cube", f"{label}: {abs(to[ax]-frm[ax]):g} units on axis {'xyz'[ax]} is quite large")
+                rep.I("cube", f"{label}: {abs(to[ax]-frm[ax]):g} unidades no eixo {'xyz'[ax]} é bem grande")
             if to[ax] < frm[ax]:
-                rep.W("cube", f"{label}: negative size on axis {'xyz'[ax]} (from>to) — confusing, prefer inverting")
+                rep.W("cube", f"{label}: tamanho negativo no eixo {'xyz'[ax]} (from>to) — confuso, prefira inverter")
         if fmt == "java_block":
             for v in list(frm) + list(to):
                 if v != int(v):
-                    rep.E("cube", f"{label}: java_block requires integer coordinates ({v})")
+                    rep.E("cube", f"{label}: java_block exige coordenadas inteiras ({v})")
                 elif not (-16 <= v <= 32):
-                    rep.W("cube", f"{label}: {v} outside the classic java_block range -16..32")
+                    rep.W("cube", f"{label}: {v} fora do range clássico -16..32 de java_block")
     if el.get("origin") is not None and not _num3(el.get("origin")):
-        rep.E("cube", f"{label}: origin must be [x,y,z]")
+        rep.E("cube", f"{label}: origin deve ser [x,y,z]")
     if el.get("rotation") is not None and not _num3(el.get("rotation")):
-        rep.E("cube", f"{label}: rotation must be [x,y,z] in degrees")
+        rep.E("cube", f"{label}: rotation deve ser [x,y,z] em graus")
 
     faces = el.get("faces")
     if not isinstance(faces, dict):
-        rep.E("cube", f"{label}: no faces")
+        rep.E("cube", f"{label}: sem faces")
         return
     for missing in KNOWN_FACES - set(faces):
-        rep.W("cube", f"{label}: face {missing} missing (Blockbench draws it as null)")
+        rep.W("cube", f"{label}: face {missing} ausente (Blockbench desenha como se fosse null)")
     for fkey, f in faces.items():
         where = f"{label}.{fkey}"
         if fkey not in KNOWN_FACES:
-            rep.W("cube", f"{where}: unknown face name")
+            rep.W("cube", f"{where}: nome de face desconhecido")
             continue
         if not isinstance(f, dict):
-            rep.E("cube", f"{where}: not an object")
+            rep.E("cube", f"{where}: não é objeto")
             continue
         uv = f.get("uv")
         if uv is not None:
             if not (isinstance(uv, list) and len(uv) == 4 and all(_num(x) for x in uv)):
-                rep.E("cube", f"{where}: uv must be numeric [u1,v1,u2,v2], got {uv!r}")
+                rep.E("cube", f"{where}: uv deve ser [u1,v1,u2,v2] numérico, veio {uv!r}")
             else:
                 u1, v1, u2, v2 = uv
                 if u1 == u2 or v1 == v2:
-                    rep.E("cube", f"{where}: UV region with zero area {uv} (face draws no texture)")
+                    rep.E("cube", f"{where}: região UV com área zero {uv} (face não desenha textura)")
                 if tex_w and tex_h:
                     lo_u, hi_u = min(u1, u2), max(u1, u2)
                     lo_v, hi_v = min(v1, v2), max(v1, v2)
                     if lo_u < 0 or lo_v < 0 or hi_u > tex_w or hi_v > tex_h:
-                        rep.E("cube", f"{where}: uv {uv} out of texture {tex_w}x{tex_h}")
+                        rep.E("cube", f"{where}: uv {uv} fora da textura {tex_w}x{tex_h}")
                     else:
                         stretch = ((hi_u - lo_u) / max(1e-6, hi_v - lo_v))
                         _stretch_check(rep, el, fkey, where, stretch)
@@ -332,12 +410,12 @@ def _check_cube(rep, el, label, tex_w, tex_h, n_tex, textures, fmt):
         if tex is None:
             pass
         elif not _num(tex) or int(tex) != tex:
-            rep.E("cube", f"{where}: texture must be an integer index or null, got {tex!r}")
+            rep.E("cube", f"{where}: texture deve ser índice inteiro ou null, veio {tex!r}")
         elif not (0 <= int(tex) < max(n_tex, 1)):
-            rep.E("cube", f"{where}: texture={tex} but there are {n_tex} texture(s)")
+            rep.E("cube", f"{where}: texture={tex} mas há {n_tex} textura(s)")
         rot = f.get("rotation", 0)
         if rot not in (0, 90, 180, 270):
-            rep.E("cube", f"{where}: face rotation must be 0/90/180/270, got {rot!r}")
+            rep.E("cube", f"{where}: face rotation deve ser 0/90/180/270, veio {rot!r}")
 
 
 def _stretch_check(rep, el, fkey, where, ratio_uv):
@@ -352,41 +430,41 @@ def _stretch_check(rep, el, fkey, where, ratio_uv):
     if ratio_uv > 0 and ratio_face > 0:
         r = ratio_uv / ratio_face
         if r > 1.5 or r < 1 / 1.5:
-            rep.W("stretch", f"{where}: UV stretched ({r:.2f}x) — region proportion differs from the face")
+            rep.W("stretch", f"{where}: UV esticada ({r:.2f}x) — proporção da região difere da face")
 
 
 def _check_mesh(rep, el, label, tex_w, tex_h, n_tex):
     verts = el.get("vertices")
     if not isinstance(verts, dict) or not verts:
-        rep.E("mesh", f"{label}: no vertices")
+        rep.E("mesh", f"{label}: sem vertices")
         return
     vmap = {}
     for k, v in verts.items():
         if not _num3(v):
-            rep.E("mesh", f"{label}: invalid vertex {k}: {v!r}")
+            rep.E("mesh", f"{label}: vertex {k} inválido: {v!r}")
         else:
             vmap[k] = v
     faces = el.get("faces")
     if not isinstance(faces, dict) or not faces:
-        rep.E("mesh", f"{label}: no faces")
+        rep.E("mesh", f"{label}: sem faces")
         return
     all_pts = list(vmap.values())
     centroid = [sum(p[i] for p in all_pts) / len(all_pts) for i in range(3)]
     for fk, f in faces.items():
         where = f"{label}.f{fk}"
         if not isinstance(f, dict):
-            rep.E("mesh", f"{where}: not an object")
+            rep.E("mesh", f"{where}: não é objeto")
             continue
         vids = f.get("vertices")
         if not (isinstance(vids, list) and len(vids) >= 3):
-            rep.E("mesh", f"{where}: vertices needs 3+ ids (CCW order seen from outside)")
+            rep.E("mesh", f"{where}: vertices precisa de 3+ ids (ordem CCW vista de fora)")
             continue
         if len(set(map(str, vids))) != len(vids):
-            rep.E("mesh", f"{where}: repeated vertex ids: {vids}")
+            rep.E("mesh", f"{where}: ids de vértice repetidos: {vids}")
         pts = []
         for vid in vids:
             if str(vid) not in vmap:
-                rep.E("mesh", f"{where}: vertex {vid} does not exist")
+                rep.E("mesh", f"{where}: vértice {vid} não existe")
             else:
                 pts.append(vmap[str(vid)])
         if len(pts) < 3:
@@ -394,29 +472,69 @@ def _check_mesh(rep, el, label, tex_w, tex_h, n_tex):
         uv = f.get("uv")
         if uv is not None:
             if not isinstance(uv, dict):
-                rep.E("mesh", f"{where}: uv must be a dict vid->[u,v]")
+                rep.E("mesh", f"{where}: uv deve ser dict vid->[u,v]")
             else:
                 for vid, p in uv.items():
                     if str(vid) not in [str(x) for x in vids]:
-                        rep.W("mesh", f"{where}: uv for vertex {vid} outside the face")
+                        rep.W("mesh", f"{where}: uv para vértice {vid} fora da face")
                     if not (isinstance(p, list) and len(p) == 2 and all(_num(x) for x in p)):
-                        rep.E("mesh", f"{where}: invalid uv for {vid}: {p!r}")
+                        rep.E("mesh", f"{where}: uv de {vid} inválida: {p!r}")
                     elif tex_w and tex_h and (p[0] < 0 or p[1] < 0 or p[0] > tex_w or p[1] > tex_h):
-                        rep.E("mesh", f"{where}: uv for {vid} out of texture: {p}")
+                        rep.E("mesh", f"{where}: uv de {vid} fora da textura: {p}")
         # planarity
         n = _normal(pts)
         if n is None:
-            rep.E("mesh", f"{where}: degenerate face (collinear points)")
+            rep.E("mesh", f"{where}: face degenerada (pontos colineares)")
         else:
             dmax = max(abs(_dot(_sub(p, pts[0]), n)) for p in pts[1:])
             if dmax > 0.02:
-                rep.W("mesh", f"{where}: non-planar face (deviation {dmax:.3f}u) — unpredictable triangulation")
-            c = [sum(p[i] for p in pts) / len(pts) for i in range(3)]
-            if _dot(n, _sub(c, centroid)) < -1e-6:
-                rep.W("mesh", f"{where}: winding flipped INWARD (CCW order must point outward)")
+                rep.W("mesh", f"{where}: face não-planar (desvio {dmax:.3f}u) — triangulação imprevisível")
         tex = f.get("texture")
         if tex is not None and (_num(tex) and not (0 <= int(tex) < max(n_tex, 1))):
-            rep.E("mesh", f"{where}: texture={tex} invalid")
+            rep.E("mesh", f"{where}: texture={tex} inválido")
+
+    _winding_check(rep, label, faces, vmap)
+
+
+def _winding_check(rep, label, faces, vmap):
+    """Winding por TOPOLOGIA + volume assinado (imune a peça côncava).
+
+    O teste antigo comparava a normal com o centro do elemento. Num pote, numa
+    concha ou em qualquer peça com reentrância isso acusa face correta como
+    "para dentro". Agora: (1) aresta usada 2x no MESMO sentido = winding
+    inconsistente; (2) malha fechada com volume negativo = malha invertida.
+    """
+    edge = {}
+    tris = []
+    for fk, f in faces.items():
+        if not isinstance(f, dict):
+            continue
+        vids = [str(v) for v in (f.get("vertices") or []) if str(v) in vmap]
+        if len(vids) < 3:
+            continue
+        pts = [vmap[v] for v in vids]
+        nv = len(vids)
+        for i in range(nv):
+            a, b = vids[i], vids[(i + 1) % nv]
+            edge.setdefault(tuple(sorted((a, b))), []).append((fk, 1 if a < b else -1))
+        p0 = pts[0]
+        for i in range(1, nv - 1):
+            tris.append((p0, pts[i], pts[i + 1]))
+
+    bad = set()
+    for uses in edge.values():
+        if len(uses) == 2 and uses[0][1] == uses[1][1]:
+            bad.update([uses[0][0], uses[1][0]])
+    if bad:
+        rep.W("mesh", f"{label}: winding inconsistente em {len(bad)} face(s) — aresta "
+                      f"percorrida no mesmo sentido pelos dois lados (vizinha invertida)")
+
+    fechada = bool(edge) and all(len(u) == 2 for u in edge.values())
+    if fechada:
+        vol = sum(_dot(a, _cross(b, c)) for (a, b, c) in tris) / 6.0
+        if vol < 0:
+            rep.W("mesh", f"{label}: malha fechada com volume negativo — winding virado "
+                          f"para DENTRO (ordem CCW deve apontar p/ fora)")
 
 
 def _tri_count(elements):
@@ -433,6 +551,31 @@ def _tri_count(elements):
     return n
 
 
+def _uv_tris(uv_pairs):
+    """Triangula (em leque) uma lista de (u,v) para testar sobreposição de verdade."""
+    pts = [(float(u), float(v)) for (u, v) in uv_pairs]
+    n = len(pts)
+    return [(pts[0], pts[i], pts[i + 1]) for i in range(1, n - 1)]
+
+
+def _tri_overlap(a, b, eps=1e-6):
+    """SAT 2D entre dois triângulos — bbox igual NÃO quer dizer UV sobreposta.
+
+    Depois de `subdiv`, um quad vira 2 triângulos que ocupam o MESMO retângulo de
+    UV mas se ladrilham. O teste por bbox acusava centenas de falsos positivos.
+    """
+    for poly in (a, b):
+        for i in range(3):
+            x1, y1 = poly[i]
+            x2, y2 = poly[(i + 1) % 3]
+            nx, ny = y1 - y2, x2 - x1
+            pa = [nx * p[0] + ny * p[1] for p in a]
+            pb = [nx * p[0] + ny * p[1] for p in b]
+            if max(pa) <= min(pb) + eps or max(pb) <= min(pa) + eps:
+                return False
+    return True
+
+
 def _uv_overlap_check(rep, elements):
     rects = []
     for el in elements:
@@ -446,33 +589,49 @@ def _uv_overlap_check(rep, elements):
                 if not (isinstance(uv, list) and len(uv) == 4 and all(isinstance(x, (int, float)) for x in uv)):
                     continue
                 u1, v1, u2, v2 = uv
-                rects.append((f"{name}.{fkey}", min(u1, u2), min(v1, v2), max(u1, u2), max(v1, v2)))
+                box = (min(u1, u2), min(v1, v2), max(u1, u2), max(v1, v2))
+                rects.append((f"{name}.{fkey}", box,
+                              _uv_tris([(box[0], box[1]), (box[2], box[1]),
+                                        (box[2], box[3]), (box[0], box[3])])))
         else:
             for fk, f in (el.get("faces") or {}).items():
                 uv = f.get("uv")
                 if not isinstance(uv, dict) or not uv:
                     continue
-                us = [p[0] for p in uv.values() if isinstance(p, (list, tuple)) and len(p) == 2]
-                vs = [p[1] for p in uv.values() if isinstance(p, (list, tuple)) and len(p) == 2]
-                if not us:
+                vis = f.get("vertices") or []
+                pairs = [uv.get(str(v)) for v in vis]
+                if any(p is None for p in pairs):
+                    pairs = list(uv.values())
+                pts = [(p[0], p[1]) for p in pairs
+                       if isinstance(p, (list, tuple)) and len(p) == 2]
+                if len(pts) < 3:
                     continue
-                rects.append((f"{name}.f{fk}", min(us), min(vs), max(us), max(vs)))
+                us = [p[0] for p in pts]
+                vs = [p[1] for p in pts]
+                rects.append((f"{name}.f{fk}",
+                              (min(us), min(vs), max(us), max(vs)), _uv_tris(pts)))
     overlaps = 0
     for i in range(len(rects)):
         for j in range(i + 1, len(rects)):
             a, b = rects[i], rects[j]
-            if (a[1], a[2], a[3], a[4]) == (b[1], b[2], b[3], b[4]):
+            if (a[1][0], a[1][1], a[1][2], a[1][3]) == (b[1][0], b[1][1], b[1][2], b[1][3]) \
+                    and len(a[2]) == len(b[2]):
+                continue  # mesma região declarada de propósito (reuso de atlas)
+            if not (a[1][0] < b[1][2] and b[1][0] < a[1][2]
+                    and a[1][1] < b[1][3] and b[1][1] < a[1][3]):
                 continue
-            if a[1] < b[3] and b[1] < a[3] and a[2] < b[4] and b[2] < a[4]:
-                overlaps += 1
-                if overlaps <= 12:
-                    rep.I("uv_overlap", f"overlapping UVs (partial): {a[0]} and {b[0]}")
+            hit = any(_tri_overlap(ta, tb) for ta in a[2] for tb in b[2])
+            if not hit:
+                continue
+            overlaps += 1
+            if overlaps <= 12:
+                rep.I("uv_overlap", f"UVs sobrepostas (parcial): {a[0]} e {b[0]}")
     if overlaps > 12:
-        rep.I("uv_overlap", f"... and {overlaps - 12} more partial overlaps")
+        rep.I("uv_overlap", f"... e mais {overlaps - 12} sobreposições parciais")
 
 
 def _zfight_check(rep, elements):
-    # collect cube faces as (axis, plane, u_lo, u_hi, v_lo, v_hi, name)
+    # coleta faces de cubos como (axis, plane, u_lo, u_hi, v_lo, v_hi, name)
     faces = []
     for el in elements:
         if el.get("type", "cube") != "cube":
@@ -481,6 +640,8 @@ def _zfight_check(rep, elements):
         if not (_num3(frm) and _num3(to)):
             continue
         name = el.get("name", "?")
+        # axis 0 faces: west/east planes at frm[0]/to[0], 2D (y,z)
+        # x-normal faces
         for plane, (a1, a2) in ((frm[0], (1, 2)), (to[0], (1, 2))):
             faces.append((0, plane, frm[a1], to[a1], frm[a2], to[a2], name))
         for plane, (a1, a2) in ((frm[2], (0, 1)), (to[2], (0, 1))):
@@ -501,20 +662,35 @@ def _zfight_check(rep, elements):
             if a[2] < b[3] and b[2] < a[3] and a[4] < b[5] and b[4] < a[5]:
                 hits += 1
                 if hits <= 8:
-                    rep.I("zfight", f"overlapping coplanar faces: {a[6]} and {b[6]} (axis {a[0]}, plane {a[1]:g})")
+                    rep.I("zfight", f"faces coplanares sobrepostas: {a[6]} e {b[6]} (eixo {a[0]}, plano {a[1]:g})")
     if hits > 8:
-        rep.I("zfight", f"... and {hits-8} more cases")
+        rep.I("zfight", f"... e mais {hits-8} casos")
+    n = 0
+    for el in elements:
+        if el.get("type", "cube") == "cube":
+            for f in (el.get("faces") or {}).values():
+                if isinstance(f, dict) and f.get("texture") is not None:
+                    n += 2
+        else:
+            for f in (el.get("faces") or {}).values():
+                if isinstance(f, dict) and isinstance(f.get("vertices"), list):
+                    n += max(0, len(f["vertices"]) - 2)
+    return n
 
 
 def _style_lint(rep, elements, tex_pngs, tex_override, tex_w, tex_h, fv):
     png = None
     if tex_override:
-        with open(tex_override, "rb") as fh:
-            png = bbtex.decode_png(fh.read())
+        if isinstance(tex_override, (bytes, bytearray)):
+            # aceita os bytes do PNG direto (é o que o quickstart da skill faz)
+            png = bbtex.decode_png(bytes(tex_override))
+        else:
+            with open(tex_override, "rb") as fh:
+                png = bbtex.decode_png(fh.read())
     elif 0 in tex_pngs:
         png = tex_pngs[0]
     if png is None:
-        rep.W("style", "no embedded texture for style lint")
+        rep.W("style", "sem textura embutida para lint de estilo")
         return
     w, h, rgba = png["width"], png["height"], png["rgba"]
 
@@ -533,19 +709,19 @@ def _style_lint(rep, elements, tex_pngs, tex_override, tex_w, tex_h, fv):
             n_white += 1
             first_white = first_white or (i // 4 % w, i // 4 // w)
     if n_black:
-        rep.E("style", f"{n_black} px of PURE BLACK (#000) — use a dark colored tone "
-                       f"(first at {first_black})")
+        rep.E("style", f"{n_black} px de PRETO PURO (#000) — use um tom escuro colorido "
+                       f"(1º em {first_black})")
     if n_white:
-        rep.E("style", f"{n_white} px of PURE WHITE (#fff) — use cream/off-white "
-                       f"(first at {first_white})")
+        rep.E("style", f"{n_white} px de BRANCO PURO (#fff) — use creme/off-white "
+                       f"(1º em {first_white})")
     if (255, 0, 255) in colors:
-        rep.W("style", "pure magenta (#ff00ff) present — it's the transparency key color; use real alpha")
+        rep.W("style", "magenta puro (#ff00ff) presente — é a cor-chave de transparência; use alpha real")
     if len(colors) > 20:
-        rep.W("style", f"palette with {len(colors)} colors — target is 8-20 in a low-poly asset")
+        rep.W("style", f"paleta com {len(colors)} cores — alvo é 8-20 num asset low poly")
     elif len(colors) > 0:
-        rep.I("style", f"palette with {len(colors)} colors")
+        rep.I("style", f"paleta com {len(colors)} cores")
 
-    # texel density: px per unit on cube faces
+    # densidade de texel: px por unidade em faces de cubos
     dens = []
     for el in elements:
         if el.get("type", "cube") != "cube" or not (_num3(el.get("from")) and _num3(el.get("to"))):
@@ -564,10 +740,10 @@ def _style_lint(rep, elements, tex_pngs, tex_override, tex_w, tex_h, fv):
     if dens:
         dmin, dmax = min(dens), max(dens)
         if dmax / max(dmin, 1e-6) > 1.6:
-            rep.W("style", f"inconsistent texel density: {dmin:.1f} to {dmax:.1f} px/unit "
-                           f"(target: constant across the whole model)")
+            rep.W("style", f"densidade de texel inconsistente: {dmin:.1f} a {dmax:.1f} px/unidade "
+                           f"(alvo: constante em todo o modelo)")
         else:
-            rep.I("style", f"consistent texel density (~{sum(dens)/len(dens):.1f} px/unit)")
+            rep.I("style", f"densidade de texel consistente (~{sum(dens)/len(dens):.1f} px/unidade)")
 
 
 def _sub(a, b):
@@ -591,7 +767,7 @@ def _normal(pts):
 
 
 def _apply_fix(path, argv):
-    """Automatically fixes pure black/white pixels in the embedded texture."""
+    """Corrige automaticamente pixels preto/branco puros na textura embutida."""
     import base64, json as _j, os
     with open(path, encoding="utf-8") as fh:
         model = _j.load(fh)
@@ -626,7 +802,7 @@ def _apply_fix(path, argv):
         out = root + ".fixed" + (ext or ".bbmodel")
     with open(out, "w", encoding="utf-8") as fh:
         _j.dump(model, fh, separators=(",", ":"))
-    print(f"fix applied: {changed} px corrected -> {out}", file=__import__("sys").stderr)
+    print(f"fix aplicado: {changed} px corrigidos -> {out}", file=__import__("sys").stderr)
 
 
 def main(argv):
@@ -636,18 +812,20 @@ def main(argv):
     path = argv[0]
     style = "--style" in argv
     detail = "--detail" in argv
-    kind = "default"
+    tipo = "padrao"
     if "--type" in argv:
-        kind = argv[argv.index("--type") + 1]
+        tipo = argv[argv.index("--type") + 1]
         detail = True
     tex = None
     if "--tex" in argv:
         tex = argv[argv.index("--tex") + 1]
     json_out = "--json" in argv
     fix = "--fix" in argv
+    topo = "--topology" in argv
     if fix:
         _apply_fix(path, argv)
-    r = check(path, style=style, tex_override=tex, detail=detail, kind=kind)
+    r = check(path, style=style, tex_override=tex, detail=detail, tipo=tipo,
+              topology=topo)
     ok = r["report"].print() if not json_out else (not r["errors"])
     if json_out:
         import json as _j

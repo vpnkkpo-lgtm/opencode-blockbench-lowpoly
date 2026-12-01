@@ -1,56 +1,135 @@
-# Style guide — horror / horror low poly
+# Guia de estilo — terror / horror low poly
 
-Technical premise: the render (`bbrender`) and the GLB use **neutral lighting** and NEAREST texture — all the horror mood comes from the **painted TEXTURE** and the **silhouette**. Don't rely on scene lighting.
+**Premissa:** `bbrender` e o GLB usam luz neutra e textura NEAREST. Todo o clima vem da
+**textura pintada** e da **silhueta**. Não existe iluminação de cena para salvar nada.
 
-## 1. The "wrong" silhouette
+Horror é o único estilo onde **sujeira é conteúdo**: grão alto, mancha irregular, contorno
+quebrado. É o oposto do realista — e é de propósito.
 
-- Intentionally uncomfortable proportions: arm too thin and too long, narrow trunk, tilted head, one shoulder bigger than the other.
-- Real asymmetry: one desynced eye (different sizes), mouth torn on one side only, missing ear.
-- Tears = 1px notches on the EDGE of the silhouette (on the front face, background-transparent pixels), never in the middle of the face.
-- No cute roundness: straight corners, visible edges. If it reads as "threat" at 64px, it's right.
+Leia `references/painting-core.md`. Aqui está só o que é do estilo.
 
-## 2. Palette (horror)
+**Teste de identidade:** a 64px, a coisa parece **errada**? Se parece "um monstro fofo de
+Halloween", falhou. O horror mora na assimetria e na proporção desconfortável, não no gore.
 
-- Desaturated + **1–2 high-charge accents**: blood `#7d2f33`, bile `#c2cf4e`, bioluminescence `#58e0c8`.
-- Horror "black" is **wet**: `#120d14`, `#0e1b26` — never `#000000` (the lint rejects it, and flat death reads cheap).
-- Skin: pale/dead (gray-green, pink-gray), never a healthy tone.
-- Ready palettes: `templates/palettes_horror.json` (`zombie`, `vampire`, `abyssal`, `spectral`, `slime`).
+---
 
-## 3. Surface: dirt, moisture, rot
+## 1. Silhueta do "errado" — números, não adjetivos
 
-- **NO clean `panel`.** Light is dirty: `dither` + loose `spot` of `dark`/`accent` tones scattered irregularly over the base.
-- Moisture = large dark blotches with irregular edges (`dither` dense, 40–60%) + 1px light on top of each blotch (shine of something wet).
-- Blood stains: `spot(r≥2.4, snap=True)` dark red + **dripping**: 2–4px `line_v` descending from the stain, with loose `set` pixels at the tips.
-- Rot: 2–3 spots with the `accent` tone + `outline` border (a hole/wound reads better with internal contrast).
-- Inverted rim (optional): instead of the light line on top (`panel`), paint the light line at the BOTTOM — light coming from the floor (bonfire, abyss). Cheap and powerful inversion.
+| desvio | magnitude | efeito |
+|---|---|---|
+| braço vs. corpo | braço **1,6–2,2×** mais longo que o proporcional | ameaça sem esforço |
+| tronco | 0,6–0,8× a largura do quadril | raquítico / doente |
+| cabeça | inclinada **8–18°**, nunca reta | o "quase certo" |
+| ombros | um **15–25%** maior que o outro | leitura imediata de errado |
+| dedos | 4–7, comprimentos **desiguais** | nunca uma mão simétrica |
+| pescoço | 0,5× o diâmetro esperado | desconforto barato e potente |
 
-## 4. Face
+Rasgos: entalhes de 1–2 px na **borda** da silhueta (pixels transparentes na face frontal).
+Rasgo no meio da face lê como textura; rasgo na borda lê como dano.
 
-- Empty socket: socket = 3×3 `outline` block with **1 single `glow` pixel** asymmetric inside. Eyes of different sizes (e.g., 2×2 and 3×3).
-- Mouth: too big for the head, teeth = 1px `light` `dots(step=2)` (bone).
-- **No blush.** No smile. `mouth_o` at double width reads as a scream.
-- One detail of strangeness only: neck too thin, stitching on the face, second smaller pair of eyes.
+Cantos: retos, arestas aparentes, zero `bevel` macio. Roundness fofo está proibido.
 
-## 5. Details (horror kit)
+---
 
-| effect | recipe |
+## 2. Paleta — morta, com 2 acentos de alta carga
+
+| material | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| **pele morta** | `#394231` 5 | `#525d46` 10 | `#67745a` 16 | `#7d8b6f` 24 | `#94a285` 34 |
+| **sangue seco** | `#662e31` 5 | `#894549` 10 | `#9f575c` 15 | `#b66d71` 22 | `#c68387` 30 |
+| **osso** | `#6f6857` 14 | `#8e8672` 24 | `#aaa18b` 36 | `#c4bba5` 50 | `#dcd4be` 66 |
+
+ΔL 5–8% (comprimido: horror não tem meio-tom confortável). Faixa principal **L 4–30%**.
+O que dá contraste é o **osso (L 50–66)** e a **bioluz** — não a ladder da pele.
+Saturação **15–35%** na massa, subindo a **55%** só no acento: o horror é o único estilo que
+combina paleta morta com uma cor que grita.
+
+Acentos (escolha **1**, no máximo 2 no modelo inteiro):
+
+| acento | hex | uso |
+|---|---|---|
+| sangue fresco | `#7d2f33` | ferida, marca, gotejamento |
+| bile | `#c2cf4e` | fluido, vômito, contaminação |
+| bioluz | `#58e0c8` | olho, veia, fungo — **1 pixel**, nunca área |
+
+**O preto do horror é molhado**, nunca `#000000`: `#120d14`, `#0e1b26`. Preto puro reprova
+no lint e lê como recorte chapado, não como escuridão.
+
+---
+
+## 3. Valor — contraste concentrado, não distribuído
+
+| zona | faixa L | regra |
+|---|---|---|
+| corpo / massa | 4–18% | quase tudo aqui |
+| detalhe que importa (olho, ferida) | 30–50% | 1–3 pontos por peça |
+| osso / dente | 50–66% | o único "claro" legítimo |
+
+Se a peça inteira estiver entre 4–18%, o preview vira **borrão preto** e o usuário não lê
+nada. O horror precisa de 1–3 pontos claros para o olho ancorar — e esses pontos são a
+mensagem (o olho, o dente, a ferida).
+
+---
+
+## 4. Superfície — o kit de sujeira
+
+Grão **8–12%** dos texels (o mais alto dos quatro estilos), 1–2 degraus. É o único estilo
+onde 2 degraus de grão é aceitável.
+
+| efeito | receita |
 |---|---|
-| stitching | `line_h` + `dots(step=2)` 1px crossing the line |
-| bandage | `hstripes` 2 light tones + 1px `outline` between turns |
-| exposed bone | `#cfc3a0` blotch with `outline` around + 1px `light` on top |
-| dripping | `spot` + descending `line_v` with gaps (isolated pixels) |
-| glowing eye | dark socket + 1px `glow`; NEVER cute spark/shadow |
+| umidade | mancha escura grande, `dither` 40–60% + **1 px claro no topo** da mancha (brilho de coisa úmida) |
+| sangue | `spot(reg, cx, cy, 2.4, snap=True)` + `line_v(x, y, 2–4, cor)` descendo, com falhas (pixel isolado) |
+| podridão | 2–3 pintas de acento com `outline` (buraco lê melhor com contraste interno) |
+| costura | `line_h(x, y, w, cor)` + `dots(reg, cor, step=2, size=1)` cruzando |
+| bandagem | `hstripes` 2 degraus claros + 1 px `outline` entre voltas |
+| osso exposto | mancha `#cfc3a0` + `outline` em volta + 1 px `light` no topo |
+| veia | `sweep` fino no mesh; na textura, linha de 1 px do acento com falhas |
 
-## 6. Budget and QC
+**Sem `panel` limpo.** A luz aqui é suja: em vez da linha `light` no topo, espalhe `dither`
+e `spot` irregularmente. Panel uniforme = cute, e cute mata o horror.
 
-- Horror mob budget up to 3000 tris; asymmetry matters more than detail.
-- Mandatory QC: `bbrender` and **look** — the test is "does this threaten me?" at 64px. If it turned goofy (big symmetric mouth + centered round eyes = cute, not scary), break the symmetry.
-- `bbcheck --style`: 0 errors (pure black/white = rejected) and palette ≤20.
+**Rim invertido (opcional, poderoso):** pinte a linha clara na **base** em vez do topo —
+luz vinda do chão (fogueira, abismo). Custa 1 linha de código e muda o clima inteiro.
 
-## 7. Don'ts
+---
 
-- Pixel-perfect gore: at 128px it becomes noise. Suggest, don't draw everything.
-- Uniform cute outline: here the outline is dirty and broken (1px gaps are welcome).
-- "Correct" lighting: horror uses wrong light on purpose (from below, from behind).
+## 5. Rosto — a peça que decide tudo
 
-Other styles in the skill: `style-cute-cartoon.md`, `style-dark.md`, `style-realistic.md` — same pipeline, different silhouette/painting.
+- **Órbita vazia:** bloco `outline` 3×3 com **1 único pixel** de acento assimétrico dentro.
+  Um pixel. Dois viram olho de desenho animado.
+- **Olhos de tamanhos diferentes:** 2×2 e 3×3. Nunca iguais.
+- **Boca grande demais para a cabeça.** Dentes = `dots(reg, osso, step=2, size=1)`.
+- Sem blush. Sem sorriso. `mouth_o` com o dobro da largura lê como grito.
+- **1 detalhe de estranheza só:** pescoço fino, costura na cara, segundo par de olhos menor.
+  Dois detalhes competindo = confusão, não medo.
+
+---
+
+## 6. O que reprova na hora (horror)
+
+| sintoma | causa | correção |
+|---|---|---|
+| "monstro fofo de Halloween" | simetria perfeita + olhos redondos centrados | quebrar eixo, desalinhar olhos |
+| "borrão preto" | tudo entre L 4–18% | 1–3 pontos em L 30–50% |
+| "parece plasticina" | `bevel` macio, cantos redondos | cantos retos, aresta viva |
+| "gore de videogame" | sangue em área grande e saturado | sugerir: 1 mancha + gotejamento |
+| "sem textura" | grão < 5% | 8–12% |
+| "iluminado errado" (no mau sentido) | luz inconsistente entre peças | escolher UMA direção, mesmo que invertida |
+
+---
+
+## 7. QC do estilo
+
+1. `preview_64` lido: causa desconforto ou é goofy?
+2. Contraste: existe ao menos 1 ponto em L ≥ 30%?
+3. Assimetria presente em ≥ 3 eixos (ombro, olho, boca, dedo, postura).
+4. Sem `#000000`; o escuro é molhado (`#120d14`).
+5. `bbcheck --style --detail` → 0E; paleta ≤ 20 (o acento conta).
+
+## 8. Não faça
+
+- Gore pixel-perfect: em 128px vira ruído vermelho. Sugira, não desenhe tudo.
+- Contorno cute uniforme: aqui o outline é sujo e pode ter falhas de 1 px.
+- Iluminação "correta": o horror usa luz errada de propósito (de baixo, de trás).
+- Simetria no rosto. É o erro nº 1 do estilo e o mais fácil de ver.
